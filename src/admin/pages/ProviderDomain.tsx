@@ -430,7 +430,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
           <div className="overflow-x-auto custom-scrollbar">
             <div className="min-w-[1050px]">
               <div className="grid grid-cols-[20fr_15fr_12fr_12fr_10fr_12fr_180px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                <span>{translatePortalText("Provider")}</span><span>{translatePortalText("Owner")}</span><span className="text-center">{translatePortalText("Plan")}</span><span className="text-right">{translatePortalText("Revenue")}</span><span className="text-center">{translatePortalText("Rating")}</span><span className="text-center">{translatePortalText("Status")}</span><span className="text-right">{translatePortalText("Actions")}</span>
+                <span>{translatePortalText("Provider")}</span><span>{translatePortalText("Owner")}</span><span className="text-center">{translatePortalText("Plan")}</span><span className="text-right">{translatePortalText("Revenue")}</span><span className="text-center">{translatePortalText("Rating")}</span><span className="text-center">{translatePortalText("Status")}</span><span className="sticky end-0 z-[1] -my-3.5 bg-sand py-3.5 text-right">{translatePortalText("Actions")}</span>
               </div>
               {list.map((p, i) => (
                 <motion.div key={p.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
@@ -484,7 +484,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                       <ABadge dot={p.status === 'Live'}>{translatePortalText(p.status)}</ABadge>
                     )}
                   </div>
-                  <div className="flex justify-end gap-1.5 whitespace-nowrap">
+                  <div className="sticky end-0 z-[1] flex justify-end gap-1.5 whitespace-nowrap bg-white ps-2 shadow-[-12px_0_12px_-12px_rgba(15,23,42,0.18)]">
                     {p.status === 'Pending' ? (<>
                       <button onClick={() => approve(p)} className="btn-admin !py-1.5 !px-2.5 !text-[11px]"><Check size={12} /> {translatePortalText("Approve")}</button>
                       <button onClick={() => reject(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={translatePortalText("Reject")}><X size={13} /></button>
