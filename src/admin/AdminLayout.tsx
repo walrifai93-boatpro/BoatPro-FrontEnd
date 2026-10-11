@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Users, BadgeCheck, Sailboat, CalendarCheck2, Landmark, Percent, Ticket,
   Star, Headset, BarChart3, Siren, Bot, Search, Menu, X, Plus, Radar, LogOut, Bell, Crown,
   Anchor, Fuel, Wrench, ShoppingBag, ShieldCheck, ChevronDown, LayoutGrid, ClipboardList, TrendingUp, CalendarDays, FileCheck2,
-  ShieldAlert, Sparkles, Megaphone, FlaskConical } from 'lucide-react'
+  ShieldAlert, Sparkles, Megaphone, FlaskConical, Tags } from 'lucide-react'
 import { avatar } from './adminData'
 import { fileUrl } from '../api'
 import { ToastStack, toast } from '../ui'
@@ -52,6 +52,8 @@ const NAV: NavPanel[] = [
       // What every provider type must upload to sign up. Site-wide, so it sits
       // here rather than being repeated under each provider panel.
       { to: '/admin/required-documents', label: 'Required Documents', icon: FileCheck2 },
+      // The curated vessel / trip / equipment lists and the providers' requests to extend them.
+      { to: '/admin/taxonomy', label: 'Vessel & Trip Types', icon: Tags },
       // Helpers for manual testing, such as the Fake fill button on signup forms.
       { to: '/admin/testing-tools', label: 'Testing Tools', icon: FlaskConical },
     ],

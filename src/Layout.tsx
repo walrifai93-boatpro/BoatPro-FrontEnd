@@ -12,7 +12,7 @@ import { ToastStack, toast, CoverPhoto } from './ui'
 import { ConfirmHost, RouteProgressBar } from './async'
 import { ThemeToggle } from './theme'
 import { LanguageToggle } from './i18n/LanguageToggle'
-import { formatPortalDate, formatPortalNumber, formatPortalTime, isPortalArabic, localizedField, translatePortalText } from './i18n/runtime'
+import { formatPortalDate, formatPortalNumber, formatPortalTime, isPortalArabic, localizedField, translatePortalText, meterUnit } from './i18n/runtime'
 import { notificationsApi, portalApi, fileUrl, type ApiNotification } from './api'
 import { fmtRelative, marinaCoverPhotos, useMarina, windDir, formatMoney, weatherText } from './live'
 import { useOps } from './opsStore'
@@ -555,7 +555,7 @@ function WeatherModal({ open, onClose }: { open: boolean; onClose: () => void })
                   <span>{translatePortalText("Sea State")}</span>
                 </div>
                 <p className="font-display text-lg font-bold text-white">{translatePortalText(windSpeed < 10 ? 'Calm Glass' : windSpeed < 18 ? 'Smooth Chop' : 'Moderate Swell')}</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">{translatePortalText("Waves ")}{windSpeed < 10 ? `${formatPortalNumber(0.1)}–${formatPortalNumber(0.3)}` : `${formatPortalNumber(0.4)}–${formatPortalNumber(1)}`} {translatePortalText('Meter abbreviation')}</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">{translatePortalText("Waves ")}{windSpeed < 10 ? `${formatPortalNumber(0.1)}–${formatPortalNumber(0.3)}` : `${formatPortalNumber(0.4)}–${formatPortalNumber(1)}`} {meterUnit()}</p>
               </div>
 
               <div className="rounded-2xl bg-white/5 p-4 border border-white/5">
@@ -581,8 +581,8 @@ function WeatherModal({ open, onClose }: { open: boolean; onClose: () => void })
               <div className="rounded-2xl bg-white/5 p-3.5 border border-white/5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">{translatePortalText("Tide Level Today (m)")}</p>
                 <div className="flex items-center justify-between text-xs font-semibold text-ocean-200">
-                  <span>{translatePortalText("Current Tide: ")}{formatPortalNumber(tides[tides.length - 1]?.height)} {translatePortalText('Meter abbreviation')}</span>
-                  <span>{translatePortalText("Range: ")}{formatPortalNumber(Math.min(...tides.map(t => t.height)))}–{formatPortalNumber(Math.max(...tides.map(t => t.height)))} {translatePortalText('Meter abbreviation')}</span>
+                  <span>{translatePortalText("Current Tide: ")}{formatPortalNumber(tides[tides.length - 1]?.height)} {meterUnit()}</span>
+                  <span>{translatePortalText("Range: ")}{formatPortalNumber(Math.min(...tides.map(t => t.height)))}–{formatPortalNumber(Math.max(...tides.map(t => t.height)))} {meterUnit()}</span>
                 </div>
               </div>
             )}

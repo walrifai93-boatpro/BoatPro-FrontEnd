@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import {
   Anchor, Fuel, Wrench, Crown, Eye, EyeOff, Lock, Mail, ArrowRight, ShieldCheck,
   Waves, Sparkles, Check, Building2, User, Compass, Zap, ChevronDown, Ship, Phone } from 'lucide-react'
-import { toast, Modal, FieldWarning } from '../ui'
+import { toast, ToastStack, Modal, FieldWarning } from '../ui'
 import { ThemeToggle } from '../theme'
 import { useAuth, type PortalRole } from '../auth'
 import { authApi, planInviteApi, setSessionPersistence } from '../api'
@@ -333,6 +333,10 @@ export default function Login() {
     // provider-type switch scrolled it ~116px sideways, cutting off the hero and
     // leaving a blank strip at the end. Clip has nothing to scroll.
     <div className="relative min-h-screen overflow-clip">
+      {/* The stack lives in each console layout, and this page is outside all of
+          them — so every toast here (a wrong password, a reset code sent, a
+          sign-up refused) was raised and never drawn. */}
+      <ToastStack />
       {/* ── role-themed background cross-dissolve ── */}
       <AnimatePresence>
         <motion.div key={role} className={`absolute inset-0 ${active.bg}`}
