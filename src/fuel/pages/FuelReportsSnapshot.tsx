@@ -1,6 +1,7 @@
 import React from 'react'
 import { Download, Droplets, Percent, Receipt, TrendingUp } from 'lucide-react'
 import { fuelApi } from '../fuelApi'
+import { fuelUnit } from '../fuelData'
 import { useFuel, useFuelResource } from '../fuelStore'
 import { BASE_CURRENCY, useCurrency } from '../../currency'
 import { formatPortalDate, formatPortalNumber, translatePortalText } from '../../i18n/runtime'
@@ -95,7 +96,7 @@ export function FuelReportsSnapshot() {
   const products = React.useMemo(
     () => (d?.byProduct ?? []).map(p => {
       const product = fuelByKey(p.productKey)
-      return { name: product.name, unit: product.unit, quantity: p.quantity, revenue: toDisplayMoney(p.revenue), fills: p.fills }
+      return { name: product.name, unit: fuelUnit(product.unit), quantity: p.quantity, revenue: toDisplayMoney(p.revenue), fills: p.fills }
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [d, fuelByKey, currency]

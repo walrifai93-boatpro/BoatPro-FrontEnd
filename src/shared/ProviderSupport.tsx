@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { businessNameOf } from '../utils/localizedName'
 import { LifeBuoy, Plus, Send } from 'lucide-react'
 import { SupportConsole } from './SupportConsole'
 import { supportApi, type ApiChat, type SupportDesk } from '../api'
@@ -90,7 +91,7 @@ export function NewThreadModal({
   useEffect(() => {
     if (!requiresProvider) { setProviders([]); setDeskOwnerId(''); return }
     supportApi.deskProviders(desk)
-      .then(r => setProviders(r.data.providers.map(p => ({ id: p.id ?? p._id, label: p.business?.businessName || p.name }))))
+      .then(r => setProviders(r.data.providers.map(p => ({ id: p.id ?? p._id, label: businessNameOf(p.business) || p.name }))))
       .catch(() => setProviders([]))
   }, [desk, requiresProvider])
 

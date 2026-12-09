@@ -1154,7 +1154,7 @@ export function ReportWorkbench({
                   {/* "1–100 of 3,412" rather than a bare count: on a paged table a
                       count alone reads as the whole result. */}
                   {formatPortalNumber(run.page.from)}–{formatPortalNumber(run.page.to)} {translatePortalText("of")}{' '}
-                  {formatPortalNumber(run.matchedRows)} {translatePortalText("row")}{run.matchedRows === 1 ? '' : 's'}
+                  {formatPortalNumber(run.matchedRows)} {translatePortalText(run.matchedRows === 1 ? 'row' : 'rows')}
                 </span>
 
                 <div className="flex items-center gap-1.5">
@@ -1180,7 +1180,7 @@ export function ReportWorkbench({
                         title={translatePortalText("First page")}
                         className="btn-ghost !px-1.5 !py-1 disabled:opacity-30"
                       >
-                        <ChevronsLeft size={13} />
+                        <ChevronsLeft size={13} className="rtl:rotate-180" />
                       </button>
                       <button
                         onClick={() => setPage(p => Math.max(1, p - 1))}
@@ -1188,10 +1188,10 @@ export function ReportWorkbench({
                         title={translatePortalText("Previous page")}
                         className="btn-ghost !px-1.5 !py-1 disabled:opacity-30"
                       >
-                        <ChevronLeft size={13} />
+                        <ChevronLeft size={13} className="rtl:rotate-180" />
                       </button>
                       <span className="px-1 text-[11px] font-bold text-deep-900">
-                        {run.page.page} / {run.page.pages}
+                        {formatPortalNumber(run.page.page)} / {formatPortalNumber(run.page.pages)}
                       </span>
                       <button
                         onClick={() => setPage(p => Math.min(run.page.pages, p + 1))}
@@ -1199,7 +1199,7 @@ export function ReportWorkbench({
                         title={translatePortalText("Next page")}
                         className="btn-ghost !px-1.5 !py-1 disabled:opacity-30"
                       >
-                        <ChevronRight size={13} />
+                        <ChevronRight size={13} className="rtl:rotate-180" />
                       </button>
                       <button
                         onClick={() => setPage(run.page.pages)}
@@ -1207,7 +1207,7 @@ export function ReportWorkbench({
                         title={translatePortalText("Last page")}
                         className="btn-ghost !px-1.5 !py-1 disabled:opacity-30"
                       >
-                        <ChevronsRight size={13} />
+                        <ChevronsRight size={13} className="rtl:rotate-180" />
                       </button>
                     </>
                   )}

@@ -3,12 +3,12 @@ import { NavLink, useOutlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  LayoutDashboard, Fuel, Warehouse, BookMarked, Truck, Tags, Receipt,
-  MapPin, LifeBuoy, MessagesSquare, Bell, BarChart3, Settings, Search, Menu, X, Plus, Flame, LogOut, Droplets, CalendarDays, ShieldCheck,
+  LayoutDashboard, Fuel, Warehouse, BookMarked, ClipboardList, Tags, Receipt,
+  LifeBuoy, MessagesSquare, Bell, BarChart3, Settings, Search, Menu, X, Plus, Flame, LogOut, Droplets, CalendarDays, ShieldCheck,
   ChevronDown, Check,
-  Star,
+  Star, GraduationCap,
 } from 'lucide-react'
-import { notifStyle, relativeTime, avatar, stationCoverPhotos } from './fuelData'
+import { notifStyle, relativeTime, avatar, stationCoverPhotos, fuelUnit } from './fuelData'
 import { FuelProvider, useFuel, ALL_STATIONS } from './fuelStore'
 import { fuelApi, type FuelWorkerPermission, type ApiFuelAccess } from './fuelApi'
 import { notificationsApi, fileUrl } from '../api'
@@ -16,7 +16,7 @@ import { ToastStack, toast, CoverPhoto } from '../ui'
 import { ConfirmHost, RouteProgressBar } from '../async'
 import { ThemeToggle } from '../theme'
 import { LanguageToggle } from '../i18n/LanguageToggle'
-import { formatPortalNumber, localizedField, portalLocale, translatePortalText } from '../i18n/runtime'
+import { formatPortalNumber, isPortalArabic, localizedField, portalLocale, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 import FuelStatusBanner from './components/FuelStatusBanner'
 import { formatMoney } from '../live'
 
@@ -35,11 +35,12 @@ const NAV: { group: string; items: NavItem[] }[] = [
   { group: 'Overview', items: [
     { to: '/fuel', label: translatePortalText("Dashboard"), icon: LayoutDashboard },
     { to: '/fuel/calendar', label: translatePortalText("Fuel Calendar"), icon: CalendarDays, perm: 'calendar' },
-    { to: '/fuel/tracking', label: translatePortalText("Live Tracking"), icon: MapPin, perm: 'tracking' },
+    // No Live Tracking: fuel is served at the station only, so there is no
+    // barge or truck out on the water to follow.
   ]},
   { group: 'Operations', items: [
     { to: '/fuel/bookings', label: translatePortalText("Fuel Booking Request"), icon: BookMarked, badge: 'pendingOrders', perm: 'bookings' },
-    { to: '/fuel/deliveries', label: translatePortalText("Fuel Booking Management"), icon: Truck, badge: 'activeDeliveries', perm: 'deliveries' },
+    { to: '/fuel/deliveries', label: translatePortalText("Fuel Booking Management"), icon: ClipboardList, badge: 'openOrders', perm: 'deliveries' },
     { to: '/fuel/inventory', label: translatePortalText("Inventory & Tanks"), icon: Warehouse, badge: 'lowStock', perm: 'inventory' },
   ]},
   { group: 'Business', items: [
@@ -59,6 +60,13 @@ const NAV: { group: string; items: NavItem[] }[] = [
   { group: 'Admin', items: [
     { to: '/fuel/station', label: translatePortalText("Station Profile"), icon: Fuel, perm: 'station' },
     { to: '/fuel/workers', label: translatePortalText("Team & Access"), icon: ShieldCheck, ownerOnly: true },
+    // Hours, VHF, spill procedures and the payout bank account — the completeness
+    // checklist links here. Owner-only because it saves the bank details and the
+    // owner's business profile.
+    { to: '/fuel/settings', label: translatePortalText("Settings"), icon: Settings, ownerOnly: true },
+  ]},
+  { group: 'Help', items: [
+    { to: '/fuel/training', label: translatePortalText("Training & tutorials"), icon: GraduationCap },
   ]},
 ]
 
@@ -75,7 +83,7 @@ function visibleNav(access: ApiFuelAccess | null) {
 
 // Type helper so NAV's `badge` keys stay in step with the store's counters.
 function badgeKeys() {
-  return { pendingOrders: 0, activeDeliveries: 0, lowStock: 0, unread: 0, emergencies: 0 }
+  return { pendingOrders: 0, openOrders: 0, lowStock: 0, unread: 0, emergencies: 0 }
 }
 
 function Sidebar({ open, desktopOpen, onClose, onDesktopClose }: { open: boolean; desktopOpen: boolean; onClose: () => void; onDesktopClose: () => void }) {
@@ -148,7 +156,7 @@ function Sidebar({ open, desktopOpen, onClose, onDesktopClose }: { open: boolean
                 </option>
                 {stations.map((st) => (
                   <option key={st.id} value={st.id} className="text-slate-900 font-bold">
-                    {st.approvalStatus === 'pending' ? translatePortalText("⏳ [Pending Approval] ") : st.approvalStatus === 'rejected' ? translatePortalText("❌ [Rejected] ") : translatePortalText("📍 ")}
+                    {st.approvalStatus === 'pending' ? translatePortalText("⏳ [Pending Approval] ") : st.approvalStatus === 'rejected' ? translatePortalText("❌ [Rejected] ") : st.isActive === false ? translatePortalText("⏸ [Closed] ") : translatePortalText("📍 ")}
                     <bdi dir="auto">{localizedField(st, 'name')}</bdi> {st.city ? `(${localizedField(st, 'city')})` : translatePortalText("")}
                   </option>
                 ))}
@@ -188,7 +196,7 @@ function Sidebar({ open, desktopOpen, onClose, onDesktopClose }: { open: boolean
                     `currency === 'USD' ? '$' : ...` pasted a label on the
                     stored number instead — see the rules in `currency.tsx`. */}
                 {headline ? `${headline.name.split(' ').slice(-1)[0]} ${formatMoney(headline.price, currency)}` : translatePortalText("No products yet")}
-                {headline && <span className="text-[10px] font-semibold text-white/70">/{headline.unit}</span>}
+                {headline && <span className="text-[10px] font-semibold text-white/70">/{fuelUnit(headline.unit)}</span>}
               </p>
               <p className="text-[11px] text-white/60">
                 {counts.lowStock > 0
@@ -227,7 +235,7 @@ function NotifDrawer({ open, onClose }: { open: boolean; onClose: () => void }) 
     <AnimatePresence>
       {open && (<>
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[80] bg-deep-950/40 backdrop-blur-sm" onClick={onClose} />
-        <motion.aside initial={{ x: 420 }} animate={{ x: 0 }} exit={{ x: 420 }} transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+        <motion.aside initial={{ x: isPortalArabic() ? -420 : 420 }} animate={{ x: 0 }} exit={{ x: isPortalArabic() ? -420 : 420 }} transition={{ type: 'spring', damping: 30, stiffness: 300 }}
           className="fixed end-0 top-0 z-[85] flex h-full w-full max-w-md flex-col bg-white shadow-lift">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <h3 className="font-display text-lg font-bold">{translatePortalText("⛽ Fuel Notifications ")}{unreadCount > 0 && <span className="ms-1 rounded-full bg-amber-500 px-2 py-0.5 text-xs text-white">{unreadCount}</span>}</h3>
@@ -248,7 +256,7 @@ function NotifDrawer({ open, onClose }: { open: boolean; onClose: () => void }) 
                   <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-lg ${tones[style.tone]}`}>{style.icon}</span>
                   <div className="min-w-0">
                     <p className="text-xs font-extrabold uppercase tracking-wide text-slate-400">{translatePortalText(style.kind)} · {relativeTime(n.createdAt)}</p>
-                    <p className="mt-0.5 text-sm font-medium text-deep-800">{localizedField<string>(n, 'body', n.body)}</p>
+                    <p className="mt-0.5 text-sm font-medium text-deep-800"><bdi dir="auto">{translatePortalText(String(localizedField<string>(n, 'body', n.body) ?? n.body))}</bdi></p>
                   </div>
                   {unread && <span className="ms-auto mt-1 h-2 w-2 shrink-0 rounded-full bg-amber-500" />}
                 </motion.button>
@@ -264,8 +272,8 @@ function NotifDrawer({ open, onClose }: { open: boolean; onClose: () => void }) 
 function QuickDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const nav = useNavigate()
   const acts = [
-    { icon: '⛽', label: translatePortalText("New Fuel Order"), to: '/fuel/bookings' }, { icon: '🛳️', label: translatePortalText("Dispatch Barge"), to: '/fuel/deliveries' },
-    { icon: '🚚', label: translatePortalText("Dispatch Truck"), to: '/fuel/deliveries' }, { icon: '🧾', label: translatePortalText("Create Invoice"), to: '/fuel/billing' },
+    { icon: '⛽', label: translatePortalText("New Fuel Order"), to: '/fuel/bookings' }, { icon: '🗂️', label: translatePortalText("Manage Orders"), to: '/fuel/deliveries' },
+    { icon: '🗓️', label: translatePortalText("Fuel Calendar"), to: '/fuel/calendar' }, { icon: '🧾', label: translatePortalText("Create Invoice"), to: '/fuel/billing' },
     { icon: '🛢️', label: translatePortalText("Refill Tank"), to: '/fuel/inventory' }, { icon: '💲', label: translatePortalText("Update Prices"), to: '/fuel/pricing' },
     { icon: '🚨', label: translatePortalText("Emergency Order"), to: '/fuel/bookings' }, { icon: '📊', label: translatePortalText("View Reports"), to: '/fuel/reports' },
   ]
@@ -337,7 +345,7 @@ function GlobalSearch() {
     return () => { cancelled = true; clearTimeout(t) }
   }, [q])
 
-  const go = (h: SearchHit) => { setOpen(false); setQ(''); toast(translatePortalText(`Opening ${h.kind.toLowerCase()} “${h.title}”`), 'info'); nav(h.to) }
+  const go = (h: SearchHit) => { setOpen(false); setQ(''); toast(translatePortalTemplate('Opening {{kind}} “{{title}}”', { kind: isPortalArabic() ? translatePortalText(h.kind) : h.kind.toLowerCase(), title: h.title }), 'info'); nav(h.to) }
 
   return (
     <div ref={wrapRef} className="relative hidden flex-1 max-w-[280px] md:max-w-xs lg:max-w-sm sm:block">
@@ -350,7 +358,7 @@ function GlobalSearch() {
           else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
           else if (e.key === 'Enter' && hits[active]) { e.preventDefault(); go(hits[active]) }
         }}
-        placeholder={translatePortalText("Search orders, tanks, fleet…")}
+        placeholder={translatePortalText("Search orders, tanks, invoices…")}
         className="h-10 w-full rounded-full border border-slate-200/90 bg-slate-50/80 ps-9 pe-12 text-xs font-medium text-deep-900 placeholder:text-slate-400 transition-all hover:bg-white hover:border-slate-300 focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none" />
       <kbd className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-extrabold text-slate-400 shadow-2xs">{translatePortalText("⌘K")}</kbd>
       <AnimatePresence>
@@ -514,6 +522,11 @@ function LocationDropdown() {
                           isSelected ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-900 border border-rose-300/80 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-400/40'
                         }`}>{translatePortalText("❌ Rejected")}</span>
                       )}
+                      {st.isActive === false && !stPending && !stRejected && (
+                        <span className={`rounded-full px-2 py-0.5 text-[9.5px] font-black uppercase tracking-tight ${
+                          isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 border border-slate-300/80 dark:bg-slate-900/70 dark:text-slate-300 dark:border-slate-500/40'
+                        }`}>{translatePortalText("⏸ Closed")}</span>
+                      )}
                       {isSelected && <Check size={14} className="stroke-[3]" />}
                     </div>
                   </button>
@@ -548,14 +561,17 @@ function Splash() {
           <Fuel size={44} />
         </motion.div>
         <p className="font-display text-4xl font-extrabold tracking-tight text-white drop-shadow-md">
-          {translatePortalText('Fuel Portal').split('').map((ch, i) => (
-            <span key={i} className="splash-letter inline-block" style={{ animationDelay: `${0.1 + i * 0.05}s` }}>{ch === ' ' ? translatePortalText(" ") : ch}</span>
-          ))}
+          {/* Arabic joins its letters: one span per letter would cut every word into separate glyphs. */}
+          {isPortalArabic()
+            ? <span className="splash-letter inline-block">{translatePortalText('Fuel Portal')}</span>
+            : translatePortalText('Fuel Portal').split('').map((ch, i) => (
+              <span key={i} className="splash-letter inline-block" style={{ animationDelay: `${0.1 + i * 0.05}s` }}>{ch === ' ' ? translatePortalText(" ") : ch}</span>
+            ))}
         </p>
         <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.8 }}
           className="mt-1 text-xs font-bold uppercase tracking-[0.35em] text-amber-300">{translatePortalText("Powered by BoatPro")}</motion.p>
         <motion.div initial={{ scaleX: 0 }} animate={{ scaleX: 1 }} transition={{ delay: 0.3, duration: 0.9, ease: 'easeInOut' }}
-          className="mx-auto mt-6 h-0.5 w-44 origin-left rounded-full bg-gradient-to-r from-amber-400 to-orange-300" />
+          className="mx-auto mt-6 h-0.5 w-44 origin-left rtl:origin-right rounded-full bg-gradient-to-r rtl:bg-gradient-to-l from-amber-400 to-orange-300" />
       </div>
     </motion.div>
   )
@@ -581,7 +597,7 @@ function FuelShell() {
   const [notif, setNotif] = useState(false)
   const [quick, setQuick] = useState(false)
   const nav = useNavigate()
-  const { logout, user } = useAuth()
+  const { logout, user, fuelAccess } = useAuth()
   const loc = useLocation()
   const { station, currentStation, stations, currentStationId, setCurrentStationId, ticker, counts, error, overview, refresh } = useFuel()
 
@@ -663,7 +679,7 @@ function FuelShell() {
                   <span className="block text-xs font-extrabold text-deep-900 leading-tight">
                     <bdi dir="auto">{localizedField(user, 'name') || translatePortalText('Fuel Provider')}</bdi>
                   </span>
-                  <span className="block text-[10px] font-bold text-slate-400">{translatePortalText("Fuel Ops Manager")}</span>
+                  <span className="block text-[10px] font-bold text-slate-400">{translatePortalText((!fuelAccess?.isOwner && fuelAccess?.role) || "Fuel Ops Manager")}</span>
                 </span>
               </button>
 

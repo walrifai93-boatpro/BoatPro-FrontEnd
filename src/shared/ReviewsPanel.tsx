@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Star, MessageSquareReply, ShieldCheck, User } from 'lucide-react'
-import { reviewsApi, type ApiReview } from '../api'
+import { reviewsApi, fileUrl, type ApiReview } from '../api'
 import { toast, ListRowSkeleton } from '../ui'
-import { formatPortalDate, formatPortalNumber, translatePortalText } from '../i18n/runtime'
+import { formatPortalDate, formatPortalNumber, isPortalArabic, translatePortalText } from '../i18n/runtime'
 
 
 /**
@@ -32,6 +32,8 @@ const TARGET_LABEL: Record<string, string> = {
 function nameOf(v: unknown): string | undefined {
   if (!v || typeof v !== 'object') return undefined
   const o = v as Record<string, unknown>
+  // A workshop has nameEn/nameAr rather than a localized `name`.
+  if (isPortalArabic() && typeof o.nameAr === 'string' && o.nameAr.trim()) return o.nameAr
   return (o.name as string) || (o.nameEn as string) || undefined
 }
 
@@ -123,7 +125,7 @@ export default function ReviewsPanel({ accentClass = 'btn-fuel' }: { accentClass
           <div key={r.id || r._id} className="rounded-2xl border border-slate-100 bg-white p-4">
             <div className="flex items-start gap-3">
               <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-slate-100 text-slate-500">
-                {author?.avatar ? <img src={author.avatar} alt="" className="h-full w-full object-cover" /> : <User size={16} />}
+                {author?.avatar ? <img src={fileUrl(author.avatar)} alt="" className="h-full w-full object-cover" /> : <User size={16} />}
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -139,7 +141,7 @@ export default function ReviewsPanel({ accentClass = 'btn-fuel' }: { accentClass
                     {translatePortalText(TARGET_LABEL[r.targetType || ''] || 'Review')}
                   </span>
                   <span className="ms-auto text-[11px] text-slate-400">
-                    {formatPortalDate(r.createdAt)}
+                    {r.editedAt ? `${formatPortalDate(r.editedAt)} · ${translatePortalText('edited')}` : formatPortalDate(r.createdAt)}
                   </span>
                 </div>
 
@@ -184,7 +186,7 @@ export default function ReviewsPanel({ accentClass = 'btn-fuel' }: { accentClass
                     className="mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-deep-900"
                     onClick={() => { setReplyingTo(r.id || r._id); setReplyText('') }}
                   >
-                    <MessageSquareReply size={13} /> {translatePortalText("Reply\n                  ")}</button>
+                    <MessageSquareReply size={13} /> {translatePortalText("Reply")}</button>
                 )}
               </div>
             </div>

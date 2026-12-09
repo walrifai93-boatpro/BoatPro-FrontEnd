@@ -5,7 +5,7 @@ import { AdminHeader } from '../adminUi'
 import { Modal } from '../../ui'
 import { documentsApi, monetizationApi, type ApiKycDocument, type MonetizationProvider } from '../../api'
 import { errorMessage } from '../../async/errors'
-import { formatPortalDate, formatPortalNumber, localizedField, translatePortalText, isPortalArabic } from '../../i18n/runtime'
+import { formatPortalDate, formatPortalNumber, localizedField, translatePortalText, translatePortalTemplate, isPortalArabic } from '../../i18n/runtime'
 
 /**
  * The platform's dated commitments.
@@ -58,10 +58,19 @@ const KIND_STYLE: Record<EventKind, string> = {
 
 const KIND_ICON: Record<EventKind, string> = { payout: '💳', renewal: '🔄', kyc: '🪪' }
 const KIND_LABEL: Record<EventKind, string> = {
-  payout: 'Payout run',
+  payout: 'Provider payment day',
   renewal: 'Subscription renewal',
   kyc: 'Document expiry',
 }
+
+/** Document types as a person names them; the stored key read "vat certificate". */
+const DOC_TYPE_LABEL: Record<string, string> = {
+  national_id: 'National ID', iqama: 'Iqama (residence permit)', commercial_registration: 'Commercial registration',
+  vat_certificate: 'VAT certificate', national_address: 'National address', captain_license: 'Captain license',
+  boat_registration: 'Boat registration', boat_license: 'Boat license', unknown: 'Unrecognised document',
+}
+const docTypeLabel = (docType: string) =>
+  translatePortalText(DOC_TYPE_LABEL[docType] ?? docType.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()))
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
@@ -97,8 +106,11 @@ function payoutMondays(year: number, month: number): CalEvent[] {
     out.push({
       dateKey: dateKey(d),
       kind: 'payout',
-      label: translatePortalText('Weekly payout run'),
-      detail: `Settles the week of ${formatPortalDate(covering, { month: 'short', day: 'numeric' })} – ${formatPortalDate(new Date(covering.getTime() + 6 * 86_400_000), { month: 'short', day: 'numeric' })}. Transfers are sent manually and marked paid with the bank's receipt.`,
+      label: translatePortalText('Weekly provider payments'),
+      detail: translatePortalTemplate('Providers are paid what they earned in the week of {{start}} – {{end}}. The bank transfers are sent by hand, then marked as paid with the bank receipt.', {
+        start: formatPortalDate(covering, { month: 'short', day: 'numeric' }),
+        end: formatPortalDate(new Date(covering.getTime() + 6 * 86_400_000), { month: 'short', day: 'numeric' }),
+      }),
     })
   }
   return out
@@ -119,14 +131,25 @@ export default function AdminCalendar() {
     setLoading(true)
     setError(null)
     try {
-      // Both lists are small and cover every month, so they are fetched once
-      // rather than per month — paging back and forth stays instant.
-      const [ov, dc] = await Promise.all([
-        monetizationApi.overview(),
-        documentsApi.all({ status: 'approved', limit: 500 }),
-      ])
+      // Both lists cover every month, so they are fetched once rather than per
+      // month — paging back and forth stays instant.
+      //
+      // Documents are read page by page: `/documents/all` caps a page at 100
+      // and sorts newest first, so the old single `limit: 500` request got the
+      // 100 newest approvals and every older document's expiry silently never
+      // reached the grid.
+      const fetchAllApproved = async () => {
+        const out: ApiKycDocument[] = []
+        for (let page = 1; page <= 50; page++) {
+          const res = await documentsApi.all({ status: 'approved', limit: 100, page })
+          out.push(...(res.data.items || []))
+          if (page >= (res.data.pagination?.totalPages ?? 1)) break
+        }
+        return out
+      }
+      const [ov, allDocs] = await Promise.all([monetizationApi.overview(), fetchAllApproved()])
       setProviders(ov.data.providers || [])
-      setDocs(dc.data.items || [])
+      setDocs(allDocs)
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -143,6 +166,11 @@ export default function AdminCalendar() {
     const all: CalEvent[] = [...payoutMondays(year, month)]
 
     for (const p of providers) {
+      // `/monetization/overview` lists every provider account — rejected,
+      // incomplete and commission-model ones included, some carrying an old
+      // expiry. "Stops receiving bookings" is only true of an approved
+      // subscriber, so only theirs is a renewal date.
+      if (p.paymentModel !== 'subscription' || p.status !== 'approved') continue
       if (!p.subscriptionExpiry) continue
       const d = new Date(p.subscriptionExpiry)
       if (Number.isNaN(d.valueOf()) || d.getFullYear() !== year || d.getMonth() !== month) continue
@@ -150,7 +178,10 @@ export default function AdminCalendar() {
         dateKey: dateKey(d),
         kind: 'renewal',
         label: p.businessName || p.name || translatePortalText('Provider'),
-        detail: `${p.businessName || p.name}'s ${p.subscriptionPackage?.name || 'subscription'} lapses on this date. Once it does they stop receiving bookings until it is renewed.`,
+        detail: translatePortalTemplate('The {{plan}} plan for {{name}} ends on this date. After that they get no new bookings until they renew.', {
+          name: p.businessName || p.name || translatePortalText('this provider'),
+          plan: p.subscriptionPackage?.name || translatePortalText('subscription'),
+        }),
       })
     }
 
@@ -163,8 +194,11 @@ export default function AdminCalendar() {
       all.push({
         dateKey: dateKey(d),
         kind: 'kyc',
-        label: `${owner} — ${translatePortalText(doc.docType.replace(/_/g, ' '))}`,
-        detail: `${owner}'s ${doc.docType.replace(/_/g, ' ')} expires. An expired document blocks the compliance checks that let them keep trading, so a replacement should be requested before this date.`,
+        label: `${owner} — ${docTypeLabel(doc.docType)}`,
+        detail: translatePortalTemplate('The {{document}} of {{owner}} expires on this date. An expired document can stop them from working on BoatPro, so ask them for a new copy before then.', {
+          owner,
+          document: docTypeLabel(doc.docType),
+        }),
       })
     }
 
@@ -200,7 +234,7 @@ export default function AdminCalendar() {
     <div className="space-y-5">
       <AdminHeader
         title={translatePortalText('Platform Calendar')}
-        sub={translatePortalText('Payout runs, subscription renewals and document expiries — every date derived from live records')}
+        sub={translatePortalText('Provider payment days, subscription renewals and document expiry dates — all taken from live records')}
         icon={<CalendarDays className="text-emerald-500" />}
         actions={
           <div className="flex items-center gap-1">
@@ -208,7 +242,7 @@ export default function AdminCalendar() {
               <ChevronLeft size={16} />
             </button>
             <span className="min-w-[140px] text-center font-display text-sm font-extrabold text-deep-900">
-              {translatePortalText(MONTHS[month])} {formatPortalNumber(year)}
+              {translatePortalText(MONTHS[month])} {formatPortalNumber(year, { useGrouping: false })}
             </span>
             <button className="btn-ghost !px-2" onClick={() => step(1)} aria-label={translatePortalText('Next month')}>
               <ChevronRight size={16} />
@@ -230,9 +264,9 @@ export default function AdminCalendar() {
 
       {error && (
         <div className="card !border-rose-200 !bg-rose-50 text-sm text-rose-600">
-          {translatePortalText("\n          Couldn't load the calendar: ")}{error}{' '}
+          {translatePortalText('Could not load the calendar. Please try again.')} <span className="opacity-70" dir="auto">({translatePortalText(error)})</span>{' '}
           <button className="font-bold underline" onClick={() => void load()}>
-            {translatePortalText('Retry')}
+            {translatePortalText('Try again')}
           </button>
         </div>
       )}
@@ -251,7 +285,7 @@ export default function AdminCalendar() {
         ))}
         {loading && (
           <span className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <Loader2 size={12} className="animate-spin" /> {translatePortalText('Loading records…')}
+            <Loader2 size={12} className="animate-spin" /> {translatePortalText('Loading…')}
           </span>
         )}
       </div>
@@ -282,7 +316,7 @@ export default function AdminCalendar() {
                 }`}
               >
                 <p className={`text-xs font-extrabold ${isToday ? 'text-emerald-600' : 'text-slate-400'}`}>
-                  {d}
+                  {formatPortalNumber(d)}
                   {isToday && (
                     <span className="ms-1 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
                       {translatePortalText('TODAY')}
@@ -299,7 +333,7 @@ export default function AdminCalendar() {
                       {KIND_ICON[e.kind]} {e.label}
                     </button>
                   ))}
-                  {evs.length > 3 && <p className="text-[10px] font-bold text-slate-400">+{formatPortalNumber(evs.length - 3)} {translatePortalText('more')}</p>}
+                  {evs.length > 3 && <p className="text-[10px] font-bold text-slate-400">{translatePortalTemplate('+{{count}} more', { count: formatPortalNumber(evs.length - 3) })}</p>}
                 </div>
               </motion.div>
             )
@@ -309,7 +343,9 @@ export default function AdminCalendar() {
 
       {!loading && eventTotal === 0 && (
         <p className="text-center text-xs text-slate-400">
-          {translatePortalText("\n          Nothing is scheduled in ")}{translatePortalText(MONTHS[month])} {formatPortalNumber(year)}.
+          {translatePortalTemplate('Nothing is scheduled in {{month}}. Use the arrows to look at another month.', {
+            month: `${translatePortalText(MONTHS[month])} ${formatPortalNumber(year, { useGrouping: false })}`,
+          })}
         </p>
       )}
 

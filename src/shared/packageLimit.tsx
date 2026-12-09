@@ -27,6 +27,17 @@ import {
   type ProviderTypeKey,
 } from '../api'
 import { HyperpayCheckoutModal, stashPendingCheckout, type HyperpayCheckoutInfo } from '../payments/HyperpayCheckout'
+import {
+  PlanScheduleList,
+  ProviderPricingPanel,
+  amountsDiffer,
+  chargeFromCheckout,
+  planMoney,
+  planPaymentError,
+  renewBlockedReason,
+  type ProviderPricingData,
+} from './PlanPricing'
+import type { PricingStepView } from '../api'
 
 
 // ── usage widget ─────────────────────────────────────────────────────────
@@ -85,7 +96,7 @@ export function UsageMeter({ item, onUpgrade }: { item: UsageRow; onUpgrade?: ()
 // ── limit-reached modal ──────────────────────────────────────────────────
 
 import { AlertTriangle, Sparkles, Send, ArrowUpRight, Check, Plus, Loader2, CreditCard, Clock } from 'lucide-react'
-import { formatPortalDate, formatPortalNumber, isPortalArabic, translatePortalText } from '../i18n/runtime'
+import { formatPortalDate, formatPortalNumber, isPortalArabic, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 
 
 interface PackageLimitModalProps {
@@ -183,7 +194,7 @@ function PackageLimitModal({ details, onClose, onResolved }: PackageLimitModalPr
 
   return (
     <>
-      <Modal open onClose={onClose} title={translatePortalText(`${resourceTitle} Quota Limit Reached`)}>
+      <Modal open onClose={onClose} title={translatePortalTemplate('{{resource}} quota limit reached', { resource: resourceTitle })}>
         <div className="flex flex-col gap-4">
           {/* Warning Banner */}
           <div className="flex items-start gap-3 rounded-2xl bg-amber-50/80 p-4 border border-amber-200/70 text-amber-900">
@@ -197,7 +208,11 @@ function PackageLimitModal({ details, onClose, onResolved }: PackageLimitModalPr
                   {formatPortalNumber(details.currentUsage)} / {formatPortalNumber(details.limit)} {translatePortalText("in Use\n                ")}</span>
               </div>
               <p className="mt-1 leading-relaxed text-amber-800">
-                {translatePortalText("Your active plan ")}<strong className="text-amber-950 font-semibold">{details.currentPackage?.name || translatePortalText('Subscription')}</strong> {translatePortalText("includes up to ")}<strong className="font-semibold">{formatPortalNumber(details.limit)} {resourceTitle.toLowerCase()}</strong>{translatePortalText(". Submit a capacity request below for administrator pricing & approval.\n              ")}</p>
+                {translatePortalTemplate('Your active plan {{plan}} includes up to {{limit}} {{resource}}. Submit a capacity request below for administrator pricing & approval.', {
+                  plan: details.currentPackage?.name || translatePortalText('Subscription'),
+                  limit: formatPortalNumber(details.limit),
+                  resource: resourceTitle.toLowerCase(),
+                })}</p>
             </div>
           </div>
 
@@ -212,7 +227,9 @@ function PackageLimitModal({ details, onClose, onResolved }: PackageLimitModalPr
                 </span>
               </div>
               <p className="mt-1 text-xs text-emerald-950 font-medium">
-                {translatePortalText("Your request was approved by admin at ")}<strong className="font-black text-emerald-900">{formatPortalNumber(approvedReq.price)} {translatePortalText("SAR/month")}</strong>.
+                {translatePortalTemplate('Your request was approved by admin at {{price}}.', {
+                  price: `${formatPortalNumber(approvedReq.price)} ${translatePortalText('SAR/month')}`,
+                })}
               </p>
               {approvedReq.adminNotes && (
                 <p className="mt-1 text-[11px] text-emerald-800 italic bg-white/60 rounded-lg p-2 border border-emerald-100">
@@ -245,7 +262,10 @@ function PackageLimitModal({ details, onClose, onResolved }: PackageLimitModalPr
               <div>
                 <p className="font-bold">{translatePortalText("Add-on Request Pending Admin Approval")}</p>
                 <p className="text-[11px] text-amber-800">
-                  {translatePortalText("Your request for +")}{formatPortalNumber(pendingReq.quantity)} {resourceTitle} {translatePortalText("was submitted and is currently being reviewed and quoted by platform administrators.\n                ")}</p>
+                  {translatePortalTemplate('Your request for +{{count}} {{resource}} was submitted and is currently being reviewed and quoted by platform administrators.', {
+                    count: formatPortalNumber(pendingReq.quantity),
+                    resource: resourceTitle,
+                  })}</p>
               </div>
             </div>
           )}
@@ -398,6 +418,12 @@ export interface ProviderDashboardData {
   commissionPackageName?: string
   packageLifecycle?: PackageLifecycle
   currency: string
+  /**
+   * What this provider actually pays: the next renewal's price (intro step and
+   * offer applied), the plan's schedule, the commission in force, and their
+   * offers. Absent on an older server.
+   */
+  pricing?: ProviderPricingData | null
 }
 
 /**
@@ -411,13 +437,16 @@ function fallbackPlanName(d: ProviderDashboardData): string {
   if (d.planKind === 'fixed_fee') {
     return `${d.currency || 'SAR'} ${formatPortalNumber(d.feePerTransaction ?? 0)} ${translatePortalText('per transaction')}`
   }
-  return `${formatPortalNumber(d.commissionPercentage ?? 0)}% ${translatePortalText('Commission')}`
+  return `${formatPortalNumber(d.commissionPercentage ?? 0)}${isPortalArabic() ? '٪' : '%'} ${translatePortalText('Commission')}`
 }
 
 interface DowngradeCandidate {
   id: string
   name: string
   price: number
+  durationMonths?: number
+  /** The package's intro steps, when the listing sent them. */
+  schedule?: PricingStepView[]
 }
 
 /**
@@ -527,11 +556,17 @@ export function PackagePlanCard({
         dashboard.subscriptionPlan?.id,
         gateway ? { gateway } : undefined
       )
+      // A free plan is renewed by that call itself — no card form to open.
+      if (res.data.mode === 'free') {
+        toast(translatePortalText('Your free plan has been renewed.'), 'success')
+        onChanged()
+        return
+      }
       const reference = res.data.orderId || res.data.checkoutId
       stashPendingCheckout(reference, {
         kind: 'subscription',
         refId: dashboard.subscriptionPlan?.id || '',
-        label: `${res.data.package.name} subscription renewed`,
+        label: translatePortalTemplate('{{package}} subscription renewed', { package: res.data.package.name }),
       })
       if (res.data.mode === 'tamara' && res.data.checkoutUrl) {
         window.location.href = res.data.checkoutUrl
@@ -539,10 +574,21 @@ export function PackagePlanCard({
       }
       setTamaraUnavailable(res.data.tamaraUnavailable ?? null)
       setPayAgainWithTamara(() => () => void renewSubscription('tamara'))
-      setCheckoutLabel(`${formatPortalNumber(res.data.package.price)} ${dashboard.currency}`)
+      // What the checkout will actually charge — `package.price` is the amount
+      // with the intro step and any offer applied, not the plan's list price.
+      const charge = chargeFromCheckout(res.data)
+      const charged = charge?.amount ?? res.data.package.price
+      const listPrice = charge?.quote?.regularPrice
+      setCheckoutLabel(
+        amountsDiffer(listPrice, charged)
+          ? `${planMoney(charged, dashboard.currency)} (${translatePortalText('Regular price')}: ${planMoney(listPrice!, dashboard.currency)})`
+          : planMoney(charged, dashboard.currency)
+      )
       setCheckout({ checkoutId: res.data.checkoutId, hyperpayBaseUrl: res.data.hyperpayBaseUrl! })
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not start the renewal payment'), 'error')
+      // The server's reason as it came — a plan change is scheduled, the first
+      // payment belongs on the onboarding screen — or, for a 403, what it means.
+      toast(planPaymentError(e, 'Could not start the renewal payment'), 'error')
     } finally {
       setBusy(false)
       if (gateway) setTamaraBusy(false)
@@ -558,7 +604,7 @@ export function PackagePlanCard({
       const lower = r.data.packages
         .filter((p) => p.price < currentPrice)
         .sort((a, b) => b.price - a.price)
-        .map((p) => ({ id: p._id || p.id || '', name: p.name, price: p.price }))
+        .map((p) => ({ id: p._id || p.id || '', name: p.name, price: p.price, durationMonths: p.durationMonths, schedule: p.schedule }))
       setPackages(lower)
     } catch {
       setPackages([])
@@ -571,7 +617,7 @@ export function PackagePlanCard({
     setBusy(true)
     try {
       const r = await packageLimitApi.scheduleDowngrade(pkg.id)
-      toast(translatePortalText(r.data.warning || `Scheduled: you'll move to ${pkg.name} at the end of your current period.`), r.data.warning ? 'warn' : 'success')
+      toast(r.data.warning ? translatePortalText(r.data.warning) : translatePortalTemplate("Scheduled: you'll move to {{package}} at the end of your current period.", { package: pkg.name }), r.data.warning ? 'warn' : 'success')
       setDowngradeOpen(false)
       onChanged()
     } catch (e) {
@@ -620,6 +666,34 @@ export function PackagePlanCard({
   const approvedRequests = myRequests.filter((r) => r.status === 'approved')
   const pendingRequests = myRequests.filter((r) => r.status === 'pending')
 
+  /*
+    What the next renewal actually costs (intro step and offer applied), from
+    the server. The Renew button names it when it differs from the plan's list
+    price, so the figure on the button is the figure on the card form.
+  */
+  const isSubscription = dashboard.paymentModel === 'subscription'
+  /*
+    `nextRenewal` is quoted for the package that will actually renew. With a
+    change scheduled that is another package (and renewing early is refused
+    until it takes effect); moving to commission or cancelling, nothing renews.
+    So the button only names a figure when the quote is for this plan, and is
+    switched off — with the reason beside it — while a change is scheduled.
+  */
+  const renewalNote = isSubscription ? dashboard.pricing?.subscription?.renewalNote ?? null : null
+  const renewBlocked = renewBlockedReason(renewalNote, lifecycle?.switchEffectiveAt || dashboard.subscriptionExpiry)
+  const rawNextRenewal = isSubscription ? dashboard.pricing?.subscription?.nextRenewal ?? null : null
+  const planId = dashboard.subscriptionPlan?.id
+  const nextRenewal =
+    rawNextRenewal && !renewalNote && (!planId || !rawNextRenewal.packageId || String(rawNextRenewal.packageId) === String(planId))
+      ? rawNextRenewal
+      : null
+  const renewalLabel =
+    nextRenewal && typeof nextRenewal.amount === 'number' && amountsDiffer(nextRenewal.amount, dashboard.subscriptionPlan?.price)
+      ? translatePortalTemplate('Renew · {{amount}}', {
+          amount: nextRenewal.amount <= 0 ? translatePortalText('Free') : planMoney(nextRenewal.amount, nextRenewal.currency || dashboard.currency),
+        })
+      : translatePortalText('Renew')
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white p-4">
@@ -642,7 +716,15 @@ export function PackagePlanCard({
         <div className="flex gap-2">
           {dashboard.paymentModel === 'subscription' && (
             <>
-              <button className="btn-primary" disabled={busy} onClick={() => void renewSubscription()}>{translatePortalText("Renew")}</button>
+              <button
+                className="btn-primary disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={busy || !!renewBlocked}
+                title={renewBlocked ?? undefined}
+                aria-describedby={renewBlocked ? 'renew-blocked-reason' : undefined}
+                onClick={() => void renewSubscription()}
+              >
+                {renewalLabel}
+              </button>
               <button className="btn-ghost" onClick={openDowngradeBrowser}>{translatePortalText("Downgrade")}</button>
               {lifecycle?.cancelAtPeriodEnd ? (
                 <button className="btn-ghost" onClick={reactivate}>{translatePortalText("Undo Cancellation")}</button>
@@ -652,6 +734,9 @@ export function PackagePlanCard({
             </>
           )}
         </div>
+        {!!renewBlocked && (
+          <p id="renew-blocked-reason" className="w-full text-xs font-medium text-amber-700">{renewBlocked}</p>
+        )}
       </div>
 
       <HyperpayCheckoutModal
@@ -662,6 +747,16 @@ export function PackagePlanCard({
         onPayWithTamara={payAgainWithTamara ?? undefined}
         tamaraUnavailable={tamaraUnavailable}
         tamaraBusy={tamaraBusy}
+      />
+
+      {/* Next renewal and how it was priced, the plan's intro schedule with
+          the current step marked, the commission in force against the regular
+          rate, and this provider's offers. Nothing on an older server. */}
+      <ProviderPricingPanel
+        pricing={dashboard.pricing}
+        currency={dashboard.currency}
+        isSubscription={isSubscription}
+        periodEnd={lifecycle?.switchEffectiveAt || dashboard.subscriptionExpiry}
       />
 
       {/* Admin Approved Add-On Requests Banner */}
@@ -722,8 +817,12 @@ export function PackagePlanCard({
       {lifecycle?.scheduledPackage && (
         <div className="flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <span>
-            {translatePortalText("Scheduled: moving to ")}<b>{lifecycle.scheduledPackage.name}</b>
-            {lifecycle.switchEffectiveAt ? ` on ${formatPortalDate(lifecycle.switchEffectiveAt)}` : ''}.
+            {lifecycle.switchEffectiveAt
+              ? translatePortalTemplate('Scheduled: moving to {{package}} on {{date}}.', {
+                  package: lifecycle.scheduledPackage.name,
+                  date: formatPortalDate(lifecycle.switchEffectiveAt),
+                })
+              : <>{translatePortalText("Scheduled: moving to ")}<b>{lifecycle.scheduledPackage.name}</b>.</>}
           </span>
           <button className="text-xs font-semibold underline" onClick={cancelDowngrade}>{translatePortalText("Cancel this change")}</button>
         </div>
@@ -769,10 +868,15 @@ export function PackagePlanCard({
               <button
                 key={pkg.id}
                 onClick={() => pickDowngrade(pkg)}
-                className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:border-ocean-400 hover:bg-ocean-50/40"
+                className="flex flex-col gap-1.5 rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:border-ocean-400 hover:bg-ocean-50/40"
               >
-                <p className="font-semibold text-deep-900">{pkg.name}</p>
-                <p className="font-semibold text-deep-900">{formatPortalNumber(pkg.price)}</p>
+                <span className="flex w-full items-center justify-between gap-3">
+                  <span className="font-semibold text-deep-900">{pkg.name}</span>
+                  <span className="font-semibold text-deep-900">{formatPortalNumber(pkg.price)}</span>
+                </span>
+                {/* Its intro steps, when it has any — the price above is the
+                    regular one they give way to. */}
+                <PlanScheduleList schedule={pkg.schedule} kind="subscription" durationMonths={pkg.durationMonths} currency={dashboard.currency} className="w-full" />
               </button>
             ))}
           </div>

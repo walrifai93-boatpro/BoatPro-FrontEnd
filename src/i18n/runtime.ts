@@ -5,6 +5,9 @@ import { MARINA_PAGES_ARABIC_MESSAGES } from './marinaPagesMessages'
 import { MARINA_SETTINGS_ARABIC_MESSAGES } from './marinaSettingsMessages'
 import { MARINA_SHARED_ARABIC_MESSAGES } from './marinaSharedMessages'
 import { MARINA_ACCESS_ARABIC_MESSAGES } from './marinaAccessMessages'
+import { MARINA_STAFF_ARABIC_MESSAGES } from './marinaStaffMessages'
+import { ADMIN_TEAM_ARABIC_MESSAGES } from './adminTeamMessages'
+import { ADMIN_USERS_ARABIC_MESSAGES } from './adminUsersMessages'
 import { MARINA_ONBOARDING_ARABIC_MESSAGES } from './marinaOnboardingMessages'
 import { BOAT_PORTAL_ARABIC_MESSAGES } from './boatMessages'
 import { FUEL_ARABIC_MESSAGES } from './fuelMessages'
@@ -14,10 +17,30 @@ import { GAP_ADMIN_ARABIC_MESSAGES } from './gapAdminMessages'
 import { GAP_FUEL_ARABIC_MESSAGES } from './gapFuelMessages'
 import { GAP_MAINT_ARABIC_MESSAGES } from './gapMaintMessages'
 import { GAP_MARINA_ARABIC_MESSAGES } from './gapMarinaMessages'
+import { COUPON_ARABIC_MESSAGES } from './couponMessages'
 import { GAP_SERVER_1_ARABIC_MESSAGES } from './gapServer1Messages'
 import { GAP_SERVER_2_ARABIC_MESSAGES } from './gapServer2Messages'
 import { GAP_SERVER_3_ARABIC_MESSAGES } from './gapServer3Messages'
+import { DOCUMENT_VERDICT_ARABIC_MESSAGES } from './documentVerdictMessages'
+import { BILINGUAL_INPUT_ARABIC_MESSAGES } from './bilingualInputMessages'
 import { GAP_SERVER_4_ARABIC_MESSAGES } from './gapServer4Messages'
+import { PLAN_ADMIN_ARABIC_MESSAGES } from './planAdminMessages'
+import { PLAN_PROVIDER_ARABIC_MESSAGES } from './planProviderMessages'
+import { PLAIN_ADMIN_ARABIC_MESSAGES } from './plainAdminMessages'
+import { PLAIN_ADMIN_1_ARABIC_MESSAGES } from './plainAdmin1Messages'
+import { PLAIN_ADMIN_2_ARABIC_MESSAGES } from './plainAdmin2Messages'
+import { PLAIN_ADMIN_3_ARABIC_MESSAGES } from './plainAdmin3Messages'
+import { PLAIN_ADMIN_4_ARABIC_MESSAGES } from './plainAdmin4Messages'
+import { PLAIN_MARINA_1_ARABIC_MESSAGES } from './plainMarina1Messages'
+import { PLAIN_MARINA_2_ARABIC_MESSAGES } from './plainMarina2Messages'
+import { PLAIN_SHARED_ARABIC_MESSAGES } from './plainSharedMessages'
+import { PLAIN_BOAT_FUEL_ARABIC_MESSAGES } from './plainBoatFuelMessages'
+import { PLAIN_MAINT_ARABIC_MESSAGES } from './plainMaintMessages'
+import { MAINT_CATEGORY_ARABIC_MESSAGES } from './maintCategoryMessages'
+import { TRAINING_ARABIC_MESSAGES } from './trainingMessages'
+import { GAP_PORTAL_5_ARABIC_MESSAGES } from './gapPortal5Messages'
+import { GAP_PORTAL_6_ARABIC_MESSAGES } from './gapPortal6Messages'
+import { GAP_PORTAL_7A_ARABIC_MESSAGES } from './gapPortal7aMessages'
 
 export type PortalLanguage = 'en' | 'ar'
 export const PORTAL_LANGUAGE_KEY = 'boatpro.portal.language'
@@ -207,6 +230,10 @@ addMessages(MARINA_PAGES_ARABIC_MESSAGES)
 addMessages(MARINA_SETTINGS_ARABIC_MESSAGES)
 addMessages(MARINA_SHARED_ARABIC_MESSAGES)
 addMessages(MARINA_ACCESS_ARABIC_MESSAGES)
+// Not overwriting: short labels here ('Security', 'Fuel') keep any wording already in use.
+addMessages(MARINA_STAFF_ARABIC_MESSAGES, false)
+addMessages(ADMIN_TEAM_ARABIC_MESSAGES, false)
+addMessages(ADMIN_USERS_ARABIC_MESSAGES, false)
 addMessages(MARINA_ONBOARDING_ARABIC_MESSAGES)
 addMessages(BOAT_PORTAL_ARABIC_MESSAGES)
 addMessages(FUEL_ARABIC_MESSAGES)
@@ -227,11 +254,33 @@ addMessages(GAP_ADMIN_ARABIC_MESSAGES, false)
 addMessages(GAP_FUEL_ARABIC_MESSAGES, false)
 addMessages(GAP_MAINT_ARABIC_MESSAGES, false)
 addMessages(GAP_MARINA_ARABIC_MESSAGES, false)
+addMessages(COUPON_ARABIC_MESSAGES, false)
 // Server error and validation text (the backend answers in English).
 addMessages(GAP_SERVER_1_ARABIC_MESSAGES, false)
 addMessages(GAP_SERVER_2_ARABIC_MESSAGES, false)
 addMessages(GAP_SERVER_3_ARABIC_MESSAGES, false)
+addMessages(DOCUMENT_VERDICT_ARABIC_MESSAGES, false)
+addMessages(BILINGUAL_INPUT_ARABIC_MESSAGES, false)
 addMessages(GAP_SERVER_4_ARABIC_MESSAGES, false)
+addMessages(PLAN_ADMIN_ARABIC_MESSAGES, false)
+addMessages(PLAN_PROVIDER_ARABIC_MESSAGES, false)
+// Plain-language rewrite (2026-10-26). Fill-only: the English keys are new
+// wording, and a short generic key another catalog already uses keeps its Arabic.
+addMessages(PLAIN_ADMIN_ARABIC_MESSAGES, false)
+addMessages(PLAIN_ADMIN_1_ARABIC_MESSAGES, false)
+addMessages(PLAIN_ADMIN_2_ARABIC_MESSAGES, false)
+addMessages(PLAIN_ADMIN_3_ARABIC_MESSAGES, false)
+addMessages(PLAIN_ADMIN_4_ARABIC_MESSAGES, false)
+addMessages(PLAIN_MARINA_1_ARABIC_MESSAGES, false)
+addMessages(PLAIN_MARINA_2_ARABIC_MESSAGES, false)
+addMessages(PLAIN_SHARED_ARABIC_MESSAGES, false)
+addMessages(PLAIN_BOAT_FUEL_ARABIC_MESSAGES, false)
+addMessages(PLAIN_MAINT_ARABIC_MESSAGES, false)
+addMessages(MAINT_CATEGORY_ARABIC_MESSAGES, false)
+addMessages(TRAINING_ARABIC_MESSAGES, false)
+addMessages(GAP_PORTAL_5_ARABIC_MESSAGES, false)
+addMessages(GAP_PORTAL_6_ARABIC_MESSAGES, false)
+addMessages(GAP_PORTAL_7A_ARABIC_MESSAGES, false)
 
 function createPartialTranslationPattern(): RegExp {
   return new RegExp(
@@ -1618,6 +1667,14 @@ export function translatePortalTemplate(
 }
 
 /** Select a database field's Arabic counterpart when the provider supplied it. */
+/** Server-supplied English text with an additive `<field>Ar` sibling: Arabic prefers it, otherwise the English goes through the catalogue. */
+export function serverText(record: any, field: string): string {
+  const en = typeof record?.[field] === 'string' ? (record[field] as string) : ''
+  const ar = record?.[`${field}Ar`]
+  if (isPortalArabic() && typeof ar === 'string' && ar.trim()) return ar
+  return en ? translatePortalText(en) : ''
+}
+
 export function localizedField<T = string>(record: any, field: string, fallback?: T): T | string | undefined {
   if (!record || typeof record !== 'object') return fallback
   const arabicField = field.endsWith('Ar')

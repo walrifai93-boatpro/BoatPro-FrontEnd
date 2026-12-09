@@ -22,7 +22,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, Loader2, Trash2 } from 'lucide-react';
 import { toast } from './toast';
 import { errorMessage } from './errors';
-import { translatePortalText } from '../i18n/runtime';
+import { translatePortalTemplate, translatePortalText } from '../i18n/runtime';
+import { useBilingualPair } from '../hooks/useBilingualPair';
+import { BilingualNote } from '../components/BilingualNote';
 
 export interface ConfirmRequest {
   title: string;
@@ -69,6 +71,11 @@ export interface ConfirmRequest {
     multiline?: boolean;
     maxLength?: number;
     dir?: 'ltr' | 'rtl' | 'auto';
+    /**
+     * The main input is English and this one is its Arabic counterpart: each
+     * fills the other by machine translation on blur (hooks/useBilingualPair).
+     */
+    bilingual?: 'name' | 'text';
   };
 
   /**
@@ -211,6 +218,9 @@ export function ConfirmHost() {
   const [additionalText, setAdditionalText] = React.useState('');
   const additionalTextRef = React.useRef('');
   additionalTextRef.current = additionalText;
+  const bilingualKind = current?.additionalInput?.bilingual;
+  const bilingualPair = useBilingualPair({ en: text, ar: additionalText, setEn: setText, setAr: setAdditionalText, kind: bilingualKind ?? 'text' });
+  const bilingual = bilingualKind ? bilingualPair : null;
 
   const [file, setFile] = React.useState<File | null>(null);
   const fileRef = React.useRef<File | null>(null);
@@ -341,7 +351,7 @@ export function ConfirmHost() {
                 {!!current.input.label && (
                   <label htmlFor="bp-confirm-input" className="label">
                     {translatePortalText(current.input.label)}
-                    {current.input.required && <span className="ml-0.5 text-rose-500">*</span>}
+                    {current.input.required && <span className="ms-0.5 text-rose-500">*</span>}
                   </label>
                 )}
                 {current.input.multiline ? (
@@ -354,7 +364,7 @@ export function ConfirmHost() {
                     maxLength={current.input.maxLength}
                     placeholder={current.input.placeholder ? translatePortalText(current.input.placeholder) : undefined}
                     onChange={(e) => setText(current.input?.transform?.(e.target.value) ?? e.target.value)}
-                    onBlur={() => setInputTouched(true)}
+                    onBlur={() => { setInputTouched(true); bilingual?.en.onBlur(); }}
                     className={`input resize-y ${inputError ? '!border-rose-300 !ring-rose-100' : ''}`}
                   />
                 ) : (
@@ -367,7 +377,7 @@ export function ConfirmHost() {
                     maxLength={current.input.maxLength}
                     placeholder={current.input.placeholder ? translatePortalText(current.input.placeholder) : undefined}
                     onChange={(e) => setText(current.input?.transform?.(e.target.value) ?? e.target.value)}
-                    onBlur={() => setInputTouched(true)}
+                    onBlur={() => { setInputTouched(true); bilingual?.en.onBlur(); }}
                     // Enter submits, which is what a single-line prompt should do.
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
@@ -381,6 +391,7 @@ export function ConfirmHost() {
                 {!!inputError && (
                   <p className="mt-1 text-[11px] font-semibold text-rose-500">{translatePortalText(inputError)}</p>
                 )}
+                {bilingual && <BilingualNote field={bilingual.en} />}
               </div>
             )}
 
@@ -389,7 +400,7 @@ export function ConfirmHost() {
                 {!!current.additionalInput.label && (
                   <label htmlFor="bp-confirm-additional-input" className="label">
                     {translatePortalText(current.additionalInput.label)}
-                    {current.additionalInput.required && <span className="ml-0.5 text-rose-500">*</span>}
+                    {current.additionalInput.required && <span className="ms-0.5 text-rose-500">*</span>}
                   </label>
                 )}
                 {current.additionalInput.multiline ? (
@@ -402,6 +413,7 @@ export function ConfirmHost() {
                     maxLength={current.additionalInput.maxLength}
                     placeholder={current.additionalInput.placeholder ? translatePortalText(current.additionalInput.placeholder) : undefined}
                     onChange={(e) => setAdditionalText(e.target.value)}
+                    onBlur={() => bilingual?.ar.onBlur()}
                     className="input resize-y"
                   />
                 ) : (
@@ -414,9 +426,11 @@ export function ConfirmHost() {
                     maxLength={current.additionalInput.maxLength}
                     placeholder={current.additionalInput.placeholder ? translatePortalText(current.additionalInput.placeholder) : undefined}
                     onChange={(e) => setAdditionalText(e.target.value)}
+                    onBlur={() => bilingual?.ar.onBlur()}
                     className="input"
                   />
                 )}
+                {bilingual && <BilingualNote field={bilingual.ar} />}
               </div>
             )}
 
@@ -433,7 +447,7 @@ export function ConfirmHost() {
                 {current.file.label && (
                   <label className="label mb-1 block" htmlFor="bp-confirm-file">
                     {translatePortalText(current.file.label)}
-                    {current.file.required && <span className="ml-0.5 text-rose-500">*</span>}
+                    {current.file.required && <span className="ms-0.5 text-rose-500">*</span>}
                   </label>
                 )}
                 <input
@@ -448,13 +462,16 @@ export function ConfirmHost() {
                     // than by the server rejecting the upload.
                     if (picked && max && picked.size > max) {
                       setFile(null);
-                      setFileError(`That file is ${(picked.size / 1048576).toFixed(1)} MB — the limit is ${(max / 1048576).toFixed(0)} MB.`);
+                      setFileError(translatePortalTemplate('This file is {{size}} MB, which is too big. Choose a file under {{limit}} MB.', {
+                        size: Number((picked.size / 1048576).toFixed(1)),
+                        limit: Number((max / 1048576).toFixed(0)),
+                      }));
                       return;
                     }
                     setFileError(null);
                     setFile(picked);
                   }}
-                  className="input file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold"
+                  className="input file:me-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold"
                 />
                 {fileError ? (
                   <p className="mt-1 text-[11px] font-semibold text-rose-500">{translatePortalText(fileError)}</p>

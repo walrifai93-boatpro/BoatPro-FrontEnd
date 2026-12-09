@@ -3,16 +3,18 @@ import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-d
 import { MarinaProvider } from './live'
 import { CurrencyProvider } from './currency'
 import { OpsProvider } from './opsStore'
-import { AuthProvider, useAuth, roleAllowsPortal, needsOnboarding, type PortalRole } from './auth'
+import { AuthProvider, useAuth, useMarinaPermissions, roleAllowsPortal, needsOnboarding, type PortalRole } from './auth'
+import { marinaRouteAllowed } from './marinaAccess'
 import type { FuelWorkerPermission } from './fuel/fuelApi'
 import type { MaintenanceWorkerPermission } from './api'
 import { CFGS } from './admin/pages/ProviderDomainConfig'
 import { LoadingOverlay } from './async'
+import { BrowserPushPrompt } from './shared/BrowserPushPrompt'
 import { LanguageToggle } from './i18n/LanguageToggle'
 import { translatePortalText } from './i18n/runtime'
 
 function RouteLoading() {
-  return <div className="grid min-h-[40vh] place-items-center" role="status" aria-label="Loading section">
+  return <div className="grid min-h-[40vh] place-items-center" role="status" aria-label={translatePortalText('Loading section')}>
     <span className="h-8 w-8 animate-spin rounded-full border-2 border-ocean-200 border-t-ocean-600" />
   </div>
 }
@@ -27,9 +29,11 @@ function lazyPage<P extends object>(loader: () => Promise<{ default: React.Compo
 }
 
 const Layout = lazyPage(() => import('./Layout'))
+const TrainingPage = lazyPage(() => import('./shared/tutorials/TrainingPage'))
 const Login = lazyPage(() => import('./pages/Login'))
 const WorkerAcceptInvite = lazyPage(() => import('./pages/WorkerAcceptInvite'))
 const SupportAgentInvite = lazyPage(() => import('./pages/SupportAgentInvite'))
+const AdminTeamInvite = lazyPage(() => import('./pages/AdminTeamInvite'))
 const SupportAgentHome = lazyPage(() => import('./pages/SupportAgentHome'))
 const PlanInvite = lazyPage(() => import('./pages/PlanInvite'))
 const Onboarding = lazyPage(() => import('./pages/Onboarding'))
@@ -41,10 +45,6 @@ const Berths = lazyPage(() => import('./pages/Berths'))
 const Reservations = lazyPage(() => import('./pages/Reservations'))
 const ReservationTable = lazyPage(() => import('./pages/ReservationTable'))
 const Movements = lazyPage(() => import('./pages/Movements'))
-const Maintenance = lazyPage(() => import('./pages/OpsMore').then(m => ({ default: m.Maintenance })))
-const Services = lazyPage(() => import('./pages/OpsMore').then(m => ({ default: m.Services })))
-const Facilities = lazyPage(() => import('./pages/OpsMore').then(m => ({ default: m.Facilities })))
-const Utilities = lazyPage(() => import('./pages/OpsMore').then(m => ({ default: m.Utilities })))
 const Customers = lazyPage(() => import('./pages/People').then(m => ({ default: m.Customers })))
 const Boats = lazyPage(() => import('./pages/People').then(m => ({ default: m.Boats })))
 const Billing = lazyPage(() => import('./pages/Finance').then(m => ({ default: m.Billing })))
@@ -55,9 +55,10 @@ const NotificationsPage = lazyPage(() => import('./pages/Engage').then(m => ({ d
 const Profile = lazyPage(() => import('./pages/Admin').then(m => ({ default: m.Profile })))
 const Documents = lazyPage(() => import('./pages/Admin').then(m => ({ default: m.Documents })))
 const Settings = lazyPage(() => import('./pages/Admin').then(m => ({ default: m.Settings })))
-const Emergency = lazyPage(() => import('./pages/Admin').then(m => ({ default: m.Emergency })))
 const Integrations = lazyPage(() => import('./pages/Admin').then(m => ({ default: m.Integrations })))
 const DocumentVault = lazyPage(() => import('./pages/DocumentVault').then(m => ({ default: m.DocumentVault })))
+const MarinaStaff = lazyPage(() => import('./pages/MarinaStaff'))
+const Coupons = lazyPage(() => import('./pages/Coupons').then(m => ({ default: m.Coupons })))
 const ProviderInbox = lazyPage(() => import('./shared/ProviderInbox'))
 // Risk score, the events behind it, decisions and appeals — the same page in every provider console.
 const AccountStanding = lazyPage(() => import('./shared/AccountStanding'))
@@ -73,15 +74,9 @@ const FuelDeliveries = lazyPage(() => import('./fuel/pages/FuelOps').then(m => (
 const FuelPricing = lazyPage(() => import('./fuel/pages/FuelMoney').then(m => ({ default: m.FuelPricing })))
 const FuelBilling = lazyPage(() => import('./fuel/pages/FuelMoney').then(m => ({ default: m.FuelBilling })))
 const FuelReports = lazyPage(() => import('./fuel/pages/FuelMoney').then(m => ({ default: m.FuelReports })))
-const FuelTracking = lazyPage(() => import('./fuel/pages/FuelEngage').then(m => ({ default: m.FuelTracking })))
 const FuelNotificationsPage = lazyPage(() => import('./fuel/pages/FuelEngage').then(m => ({ default: m.FuelNotificationsPage })))
 const FuelSettings = lazyPage(() => import('./fuel/pages/FuelEngage').then(m => ({ default: m.FuelSettings })))
 const FuelWorkers = lazyPage(() => import('./fuel/pages/FuelWorkers'))
-
-const BoatLayout = lazyPage(() => import('./boat/BoatLayout'))
-const BoatDashboard = lazyPage(() => import('./boat/pages/BoatDashboard'))
-const BoatBilling = lazyPage(() => import('./boat/pages/BoatBilling'))
-const BoatCrew = lazyPage(() => import('./boat/pages/BoatCrew'))
 
 const MaintLayout = lazyPage(() => import('./maint/MaintLayout'))
 const MaintDashboard = lazyPage(() => import('./maint/pages/MaintDashboard'))
@@ -89,13 +84,13 @@ const MaintCalendar = lazyPage(() => import('./maint/pages/MaintCalendar'))
 const MaintRequests = lazyPage(() => import('./maint/pages/MaintOps').then(m => ({ default: m.MaintRequests })))
 const MaintWorkOrders = lazyPage(() => import('./maint/pages/MaintOps').then(m => ({ default: m.MaintWorkOrders })))
 const MaintInspections = lazyPage(() => import('./maint/pages/MaintOps').then(m => ({ default: m.MaintInspections })))
-const MaintSchedule = lazyPage(() => import('./maint/pages/MaintOps').then(m => ({ default: m.MaintSchedule })))
 const MaintTechnicians = lazyPage(() => import('./maint/pages/MaintResources').then(m => ({ default: m.MaintTechnicians })))
 const MaintParts = lazyPage(() => import('./maint/pages/MaintResources').then(m => ({ default: m.MaintParts })))
-const MaintQuality = lazyPage(() => import('./maint/pages/MaintCare').then(m => ({ default: m.MaintQuality })))
+const MaintWarranties = lazyPage(() => import('./maint/pages/MaintCare').then(m => ({ default: m.MaintWarranties })))
 const MaintHistory = lazyPage(() => import('./maint/pages/MaintCare').then(m => ({ default: m.MaintHistory })))
 const MaintFleet = lazyPage(() => import('./maint/pages/MaintCare').then(m => ({ default: m.MaintFleet })))
 const MaintBilling = lazyPage(() => import('./maint/pages/MaintMoney').then(m => ({ default: m.MaintBilling })))
+const MaintCoupons = lazyPage(() => import('./maint/pages/MaintCoupons').then(m => ({ default: m.MaintCoupons })))
 const MaintReports = lazyPage(() => import('./maint/pages/MaintMoney').then(m => ({ default: m.MaintReports })))
 const MaintMobile = lazyPage(() => import('./maint/pages/MaintEngage').then(m => ({ default: m.MaintMobile })))
 const MaintNotificationsPage = lazyPage(() => import('./maint/pages/MaintEngage').then(m => ({ default: m.MaintNotificationsPage })))
@@ -110,6 +105,7 @@ const AdminUsers = lazyPage(() => import('./admin/pages/AdminPeople').then(m => 
 const AdminKyc = lazyPage(() => import('./admin/pages/ProviderApprovals').then(m => ({ default: m.AdminKyc })))
 const AdminPayments = lazyPage(() => import('./admin/pages/AdminMoney').then(m => ({ default: m.AdminPayments })))
 const AdminSubscriptions = lazyPage(() => import('./admin/pages/AdminMoney').then(m => ({ default: m.AdminSubscriptions })))
+const AdminCoupons = lazyPage(() => import('./admin/pages/AdminCoupons').then(m => ({ default: m.AdminCoupons })))
 const AdminRisk = lazyPage(() => import('./admin/pages/AdminRisk').then(m => ({ default: m.AdminRisk })))
 const AdminReviews = lazyPage(() => import('./admin/pages/AdminEngage').then(m => ({ default: m.AdminReviews })))
 const AdminSupport = lazyPage(() => import('./admin/pages/AdminEngage').then(m => ({ default: m.AdminSupport })))
@@ -134,11 +130,15 @@ const AdminBoatApprovals = lazyPage(() => import('./admin/pages/AdminBoatApprova
 const AdminFuelStationApprovals = lazyPage(() => import('./admin/pages/AdminFuelStationApprovals'))
 const AdminMarinaApprovals = lazyPage(() => import('./admin/pages/AdminMarinaApprovals'))
 const AdminMaintShopApprovals = lazyPage(() => import('./admin/pages/AdminMaintShopApprovals'))
+const AdminMaintCategories = lazyPage(() => import('./admin/pages/AdminMaintCategories'))
 const AdminAddOnRequests = lazyPage(() => import('./admin/pages/AdminAddOnRequests'))
 const AdminFeaturedListings = lazyPage(() => import('./admin/pages/AdminFeaturedListings'))
 const AdminSupportAgents = lazyPage(() => import('./admin/pages/AdminSupportAgents'))
+const AdminTeam = lazyPage(() => import('./admin/pages/AdminTeam'))
+const AdminActivityLog = lazyPage(() => import('./admin/pages/AdminActivityLog'))
 const AdminRequiredDocuments = lazyPage(() => import('./admin/pages/AdminRequiredDocuments').then(m => ({ default: m.AdminRequiredDocuments })))
 const AdminTestingTools = lazyPage(() => import('./admin/pages/AdminTestingTools').then(m => ({ default: m.AdminTestingTools })))
+const AdminLaunchMode = lazyPage(() => import('./admin/pages/AdminLaunchMode').then(m => ({ default: m.AdminLaunchMode })))
 const AdminTaxonomy = lazyPage(() => import('./admin/pages/AdminTaxonomy').then(m => ({ default: m.AdminTaxonomy })))
 
 function RequireRole({ role, children }: { role: PortalRole; children: React.ReactNode }) {
@@ -166,10 +166,22 @@ function RequireRole({ role, children }: { role: PortalRole; children: React.Rea
     if (user.role === 'support_agent') return <Navigate to="/agent" replace />
     if (user.role === 'fuel_provider' || user.role === 'fuel_worker') return <Navigate to="/fuel" replace />
     if (user.role === 'maintenance_provider' || user.role === 'maintenance_worker') return <Navigate to="/maint" replace />
-    if (user.role === 'boat_provider') return <Navigate to="/boat" replace />
-    if (user.role === 'marina_provider') return <Navigate to="/" replace />
+    if (user.role === 'marina_provider' || user.role === 'marina_worker') return <Navigate to="/" replace />
     return <Navigate to="/login" replace />
   }
+  return <>{children}</>
+}
+
+// Deep-link guard for a marina-console page, from the one route → permission
+// table in marinaAccess.ts (the sidebar reads the same table). The owner opens
+// everything; a staff member is sent to the dashboard from a page their owner
+// did not grant. The API enforces the same permissions — this is UX only — so
+// it waits for my-access rather than bouncing a staff member who just signed in.
+function RequireMarinaPermission({ children }: { children: React.ReactNode }) {
+  const { pathname } = useLocation()
+  const access = useMarinaPermissions()
+  if (!access.loaded) return <RouteLoading />
+  if (!marinaRouteAllowed(pathname, access)) return <Navigate to="/" replace />
   return <>{children}</>
 }
 
@@ -203,6 +215,14 @@ function RequireMaintPermission({ perm, children }: { perm: MaintenanceWorkerPer
   const maintAccess = auth?.maintAccess ?? null
   if (!maintAccess) return <>{children}</>
   if (!maintAccess.isOwner && !maintAccess.permissions.includes(perm)) return <Navigate to="/maint" replace />
+  return <>{children}</>
+}
+
+/** The workshop owner's own pages — its codes and money terms — not its team's. */
+function RequireMaintOwner({ children }: { children: React.ReactNode }) {
+  const auth = useAuth()
+  const maintAccess = auth?.maintAccess ?? null
+  if (maintAccess && !maintAccess.isOwner) return <Navigate to="/maint" replace />
   return <>{children}</>
 }
 
@@ -240,7 +260,6 @@ function CatchAllRedirect() {
     if (user.role === 'support_agent') return <Navigate to="/agent" replace />
     if (user.role === 'fuel_provider' || user.role === 'fuel_worker') return <Navigate to="/fuel" replace />
     if (user.role === 'maintenance_provider' || user.role === 'maintenance_worker') return <Navigate to="/maint" replace />
-    if (user.role === 'boat_provider') return <Navigate to="/boat" replace />
     return <Navigate to="/" replace />
   }
 
@@ -250,7 +269,7 @@ function CatchAllRedirect() {
 /** Routes without a persistent portal header still need a language control. */
 function StandaloneLanguageToggle() {
   const { pathname } = useLocation()
-  const hasPortalHeader = pathname === '/' || /^\/(admin|fuel|maint|boat)(\/|$)/.test(pathname)
+  const hasPortalHeader = pathname === '/' || /^\/(admin|fuel|maint)(\/|$)/.test(pathname)
   if (hasPortalHeader) return null
   return <div className="portal-language-floating"><LanguageToggle /></div>
 }
@@ -263,10 +282,13 @@ export default function App() {
         {/* Long user actions may cover the page; ordinary reads and background
             refreshes keep their current content visible. */}
         <LoadingOverlay />
+        {/* Offers desktop (Web Push) notifications once signed in, on every console. */}
+        <BrowserPushPrompt />
         <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/worker-invite/:portal/:token" element={<WorkerAcceptInvite />} />
         <Route path="/support-invite/:token" element={<SupportAgentInvite />} />
+        <Route path="/admin-invite/:token" element={<AdminTeamInvite />} />
         <Route path="/agent" element={<RequireRole role="agent"><SupportAgentHome /></RequireRole>} />
         {/* An admin's fixed-fee plan link. Public: the provider it was sent to
             usually has no account yet, and a login wall would tell them
@@ -283,37 +305,39 @@ export default function App() {
           </RequireRole>
         }>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/live" element={<LiveMap />} />
-          <Route path="/fleet-map" element={<FleetTracker />} />
-          <Route path="/calendar" element={<Calendar />} />
-          <Route path="/reservations" element={<Reservations />} />
-          <Route path="/reservation-table" element={<ReservationTable />} />
-          <Route path="/movements" element={<Movements />} />
-          <Route path="/services" element={<Services />} />
-          <Route path="/maintenance" element={<Maintenance />} />
-          <Route path="/facilities" element={<Facilities />} />
-          <Route path="/utilities" element={<Utilities />} />
-          <Route path="/emergency" element={<Emergency />} />
-          <Route path="/integrations" element={<Integrations />} />
-          <Route path="/berths" element={<Berths />} />
-          <Route path="/profile" element={<Profile />} />
-          <Route path="/customers" element={<Customers />} />
-          <Route path="/boats" element={<Boats />} />
-          <Route path="/billing" element={<Billing />} />
-          <Route path="/reports" element={<Reports />} />
+          <Route path="/live" element={<RequireMarinaPermission><LiveMap /></RequireMarinaPermission>} />
+          <Route path="/fleet-map" element={<RequireMarinaPermission><FleetTracker /></RequireMarinaPermission>} />
+          <Route path="/calendar" element={<RequireMarinaPermission><Calendar /></RequireMarinaPermission>} />
+          <Route path="/reservations" element={<RequireMarinaPermission><Reservations /></RequireMarinaPermission>} />
+          <Route path="/reservation-table" element={<RequireMarinaPermission><ReservationTable /></RequireMarinaPermission>} />
+          <Route path="/movements" element={<RequireMarinaPermission><Movements /></RequireMarinaPermission>} />
+          {/* Service requests, maintenance, facilities, utilities and incidents are
+              not part of the marina console (removed 30 Oct 2026). */}
+          <Route path="/integrations" element={<RequireMarinaPermission><Integrations /></RequireMarinaPermission>} />
+          <Route path="/berths" element={<RequireMarinaPermission><Berths /></RequireMarinaPermission>} />
+          <Route path="/profile" element={<RequireMarinaPermission><Profile /></RequireMarinaPermission>} />
+          <Route path="/customers" element={<RequireMarinaPermission><Customers /></RequireMarinaPermission>} />
+          <Route path="/boats" element={<RequireMarinaPermission><Boats /></RequireMarinaPermission>} />
+          <Route path="/billing" element={<RequireMarinaPermission><Billing /></RequireMarinaPermission>} />
+          <Route path="/reports" element={<RequireMarinaPermission><Reports /></RequireMarinaPermission>} />
           {/* A report has its own address — /reports/berth-revenue — so it can be
               linked, bookmarked and reached with the back button. */}
-          <Route path="/reports/:reportKey" element={<Reports />} />
+          <Route path="/reports/:reportKey" element={<RequireMarinaPermission><Reports /></RequireMarinaPermission>} />
           <Route path="/inbox" element={<ProviderInbox />} />
-          <Route path="/standing" element={<AccountStanding />} />
+          <Route path="/standing" element={<RequireMarinaPermission><AccountStanding /></RequireMarinaPermission>} />
           <Route path="/messages" element={<Navigate to="/inbox?view=messages" replace />} />
           <Route path="/support" element={<Navigate to="/inbox?view=help" replace />} />
           <Route path="/reviews" element={<Reviews />} />
           <Route path="/notifications" element={<NotificationsPage />} />
-          <Route path="/documents" element={<Documents />} />
-          <Route path="/documents/vault" element={<DocumentVault />} />
-          <Route path="/vault" element={<DocumentVault />} />
-          <Route path="/settings" element={<Settings />} />
+          <Route path="/documents" element={<RequireMarinaPermission><Documents /></RequireMarinaPermission>} />
+          <Route path="/documents/vault" element={<RequireMarinaPermission><DocumentVault /></RequireMarinaPermission>} />
+          <Route path="/vault" element={<RequireMarinaPermission><DocumentVault /></RequireMarinaPermission>} />
+          <Route path="/settings" element={<RequireMarinaPermission><Settings /></RequireMarinaPermission>} />
+          {/* The marina's team: the owner, or staff holding manage_staff. */}
+          <Route path="/staff" element={<RequireMarinaPermission><MarinaStaff /></RequireMarinaPermission>} />
+          <Route path="/coupons" element={<RequireMarinaPermission><Coupons /></RequireMarinaPermission>} />
+          {/* Training & tutorials — this console's videos only, open to every member. */}
+          <Route path="/training" element={<TrainingPage portal="marina" />} />
         </Route>
 
         {/* ── Fuel Provider portal ── */}
@@ -328,7 +352,8 @@ export default function App() {
           <Route path="billing" element={<RequireFuelPermission perm="billing"><FuelBilling /></RequireFuelPermission>} />
           <Route path="reports" element={<RequireFuelPermission perm="reports"><FuelReports /></RequireFuelPermission>} />
           <Route path="reports/:reportKey" element={<RequireFuelPermission perm="reports"><FuelReports /></RequireFuelPermission>} />
-          <Route path="tracking" element={<RequireFuelPermission perm="tracking"><FuelTracking /></RequireFuelPermission>} />
+          {/* Fuel is served at the station only — no fleet out on the water to track. */}
+          <Route path="tracking" element={<Navigate to="/fuel" replace />} />
           <Route path="inbox" element={<ProviderInbox />} />
           <Route path="standing" element={<AccountStanding />} />
           <Route path="messages" element={<Navigate to="/fuel/inbox?view=messages" replace />} />
@@ -338,20 +363,14 @@ export default function App() {
               member's page to be shut out of, and replying is the only thing
               ReputationScore measures responsiveness on. */}
           <Route path="reviews" element={<div className="card p-5"><h2 className="font-display text-lg font-bold mb-3">{translatePortalText('Reviews')}</h2><ReviewsPanel accentClass="btn-fuel" /></div>} />
-          <Route path="settings" element={<RequireFuelPermission perm="station"><FuelSettings /></RequireFuelPermission>} />
+          {/* Owner-only: it saves the payout bank account and the owner's business profile. */}
+          <Route path="settings" element={<RequireFuelPermission ownerOnly><FuelSettings /></RequireFuelPermission>} />
           <Route path="workers" element={<RequireFuelPermission ownerOnly><FuelWorkers /></RequireFuelPermission>} />
+          <Route path="training" element={<TrainingPage portal="fuel" />} />
         </Route>
 
-        {/* ── Boat Provider portal ── */}
-        <Route path="/boat" element={<RequireRole role="boat"><BoatLayout /></RequireRole>}>
-          <Route index element={<BoatDashboard />} />
-          <Route path="crew" element={<BoatCrew />} />
-          <Route path="billing" element={<BoatBilling />} />
-          {/* Boat providers reach customer messages and platform help in one inbox. */}
-          <Route path="inbox" element={<ProviderInbox />} />
-          <Route path="standing" element={<AccountStanding />} />
-          <Route path="support" element={<Navigate to="/boat/inbox?view=help" replace />} />
-        </Route>
+        {/* No Boat Provider console: boat providers and their crew work only in
+            the BoatPro Provider mobile app, and sign-in here refuses them. */}
 
         {/* ── Maintenance Provider portal ── */}
         <Route path="/maint" element={<RequireRole role="maint"><MaintLayout /></RequireRole>}>
@@ -362,15 +381,20 @@ export default function App() {
           {/* Not gated — a technician-worker always reaches their own jobs here; see RequireMaintPermission. */}
           <Route path="workorders" element={<MaintWorkOrders />} />
           <Route path="inspections" element={<RequireMaintPermission perm="requests"><MaintInspections /></RequireMaintPermission>} />
-          <Route path="schedule" element={<RequireMaintPermission perm="calendar"><MaintSchedule /></RequireMaintPermission>} />
+          {/* Schedule & Planning duplicated the Maintenance Calendar and Work Orders; old links land on the calendar. */}
+          <Route path="schedule" element={<Navigate to="/maint/calendar" replace />} />
           <Route path="technicians" element={<RequireMaintPermission perm="technicians"><MaintTechnicians /></RequireMaintPermission>} />
           <Route path="parts" element={<RequireMaintPermission perm="parts"><MaintParts /></RequireMaintPermission>} />
           <Route path="services" element={<RequireMaintPermission perm="parts"><MaintParts defaultTab="Services" /></RequireMaintPermission>} />
-          <Route path="emergency" element={<RequireMaintPermission perm="settings"><MaintSettings /></RequireMaintPermission>} />
-          <Route path="quality" element={<RequireMaintPermission perm="reports"><MaintQuality /></RequireMaintPermission>} />
+          {/* Emergency call-out config lives in Settings (#emergency); this was only an alias of that page. */}
+          <Route path="emergency" element={<Navigate to="/maint/settings#emergency" replace />} />
+          <Route path="warranties" element={<RequireMaintPermission perm="reports"><MaintWarranties /></RequireMaintPermission>} />
+          <Route path="quality" element={<Navigate to="/maint/warranties" replace />} />
           <Route path="history" element={<RequireMaintPermission perm="reports"><MaintHistory /></RequireMaintPermission>} />
-          <Route path="fleet" element={<RequireMaintPermission perm="mobile"><MaintFleet /></RequireMaintPermission>} />
+          {/* Fleet accounts are customer records — same 'requests' gate the backend puts on /customers. */}
+          <Route path="fleet" element={<RequireMaintPermission perm="requests"><MaintFleet /></RequireMaintPermission>} />
           <Route path="billing" element={<RequireMaintPermission perm="billing"><MaintBilling /></RequireMaintPermission>} />
+          <Route path="coupons" element={<RequireMaintOwner><MaintCoupons /></RequireMaintOwner>} />
           <Route path="reports" element={<RequireMaintPermission perm="reports"><MaintReports /></RequireMaintPermission>} />
           <Route path="reports/:reportKey" element={<RequireMaintPermission perm="reports"><MaintReports /></RequireMaintPermission>} />
           <Route path="inbox" element={<ProviderInbox />} />
@@ -382,6 +406,7 @@ export default function App() {
           <Route path="workshop" element={<RequireMaintPermission perm="workshop"><MaintWorkshop /></RequireMaintPermission>} />
           <Route path="audit" element={<RequireMaintPermission perm="settings"><MaintAudit /></RequireMaintPermission>} />
           <Route path="settings" element={<RequireMaintPermission perm="settings"><MaintSettings /></RequireMaintPermission>} />
+          <Route path="training" element={<TrainingPage portal="maint" />} />
         </Route>
 
         {/* ── Super Admin portal ── */}
@@ -409,7 +434,8 @@ export default function App() {
           <Route path="model-changes" element={<Navigate to="/admin/subscriptions?tab=requests" replace />} />
           <Route path="financial-reports" element={<Navigate to="/admin/reports?tab=finance" replace />} />
           {/* Coupons & Ads is switched off in the portal; old links land on the dashboard. */}
-          <Route path="promotions" element={<Navigate to="/admin" replace />} />
+          <Route path="promotions" element={<Navigate to="/admin/coupons" replace />} />
+          <Route path="coupons" element={<AdminCoupons />} />
           <Route path="reviews" element={<AdminReviews />} />
           {/*
             The platform's own support desk.
@@ -421,6 +447,8 @@ export default function App() {
           */}
           <Route path="support" element={<AdminSupport />} />
           <Route path="support-agents" element={<AdminSupportAgents />} />
+          <Route path="team" element={<AdminTeam />} />
+          <Route path="activity" element={<AdminActivityLog />} />
           {/* Same story as the desk above: both were built, exported and never
               given a route, so the emergency monitor in particular was a screen
               nobody could reach in the situation it exists for. */}
@@ -432,6 +460,7 @@ export default function App() {
           <Route path="ai" element={<AdminAI />} />
           <Route path="required-documents" element={<AdminRequiredDocuments />} />
           <Route path="testing-tools" element={<AdminTestingTools />} />
+          <Route path="launch-mode" element={<AdminLaunchMode />} />
           <Route path="taxonomy" element={<AdminTaxonomy />} />
           <Route path="security" element={<AdminFraud />} />
           {/* Customer fraud alerts now live on Risk & Fraud; this page kept the security settings. */}
@@ -484,6 +513,7 @@ export default function App() {
           <Route path="maintenance/bookings" element={<ProviderBookings cfg={CFGS.maintenance} />} />
           <Route path="maintenance/workers" element={<ProviderWorkers cfg={CFGS.maintenance} />} />
           <Route path="maintenance/approvals" element={<AdminMaintShopApprovals />} />
+          <Route path="maintenance/categories" element={<AdminMaintCategories />} />
           <Route path="maintenance/commission-revenue" element={<ProviderCommissionRevenue cfg={CFGS.maintenance} />} />
           <Route path="maintenance/package-revenue" element={<ProviderPackageRevenue cfg={CFGS.maintenance} />} />
           <Route path="maintenance/reviews" element={<ProviderReviews cfg={CFGS.maintenance} />} />
@@ -496,6 +526,8 @@ export default function App() {
           <Route path="customers" element={<AdminCustomers />} />
           <Route path="customer/bookings" element={<CustomerBookings />} />
           <Route path="customer/reviews" element={<CustomerReviews />} />
+
+          <Route path="training" element={<TrainingPage portal="admin" />} />
         </Route>
 
         <Route path="*" element={<CatchAllRedirect />} />

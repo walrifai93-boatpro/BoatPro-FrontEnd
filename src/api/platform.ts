@@ -37,6 +37,7 @@ export interface BookingConflict {
     | 'at_capacity'
     | 'invalid_window';
   message: string;
+  messageAr?: string;
   detail?: Record<string, unknown>;
 }
 

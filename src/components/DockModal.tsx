@@ -5,7 +5,7 @@ import { Modal, toast } from '../ui'
 import { useMarina, humanize } from '../live'
 import { marinaApi, type ApiPontoon, type SlotCategory } from '../api'
 import { useLimitAwareAction, usePackageUsage } from '../shared/packageLimit'
-import { translatePortalText } from '../i18n/runtime'
+import { formatPortalNumber, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 
 
 const CATEGORIES: { value: SlotCategory; label: string; desc: string }[] = [
@@ -76,7 +76,9 @@ export default function DockModal({
   const [maxLength, setMaxLength] = useState<number | undefined>(12)
   const [maxBeam, setMaxBeam] = useState<number | undefined>(4.5)
   const [maxDraft, setMaxDraft] = useState<number | undefined>(2.5)
-  const [monthlyPrice, setMonthlyPrice] = useState<number | undefined>(1200)
+  // No invented tariff: a 1,200 default went live on every berth the operator
+  // did not stop to edit.
+  const [monthlyPrice, setMonthlyPrice] = useState<number | undefined>(undefined)
   const [water, setWater] = useState(true)
   const [wifi, setWifi] = useState(true)
   const [power, setPower] = useState('32A')
@@ -95,7 +97,7 @@ export default function DockModal({
       setMaxLength(12)
       setMaxBeam(4.5)
       setMaxDraft(2.5)
-      setMonthlyPrice(1200)
+      setMonthlyPrice(undefined)
       setWater(true)
       setWifi(true)
       setPower('32A')
@@ -136,8 +138,9 @@ export default function DockModal({
     if (generateBerths && berthCount > 0) {
       const bad = ([[maxLength, 'Max length'], [maxBeam, 'Max beam'], [maxDraft, 'Max draft']] as const)
         .find(([v]) => v !== undefined && Number(v) <= 0)
-      if (bad) { toast(translatePortalText(`${bad[1]} must be more than 0 m`), 'warn'); return }
+      if (bad) { toast(translatePortalTemplate('{{field}} must be more than 0 m', { field: translatePortalText(bad[1]) }), 'warn'); return }
       if (monthlyPrice !== undefined && monthlyPrice < 0) { toast(translatePortalText('Monthly price cannot be negative'), 'warn'); return }
+      if (generateBerths && !(monthlyPrice && monthlyPrice > 0)) { toast(translatePortalText('Set the monthly price for the new berths'), 'warn'); return }
     }
 
     const marinaId = marina?._id || marina?.id
@@ -166,11 +169,14 @@ export default function DockModal({
 
       // 2. If initial berths requested, generate them under the new pontoon
       if (generateBerths && berthCount > 0 && pontoonId) {
+        // As entered. These fell back to 12 / 4.5 / 2.5 m when the operator
+        // cleared a box, so "no limit" silently became a 12 m LOA limit that
+        // turned larger boats away from every berth on the dock.
         const specs = {
           category,
-          maxLength: maxLength || 12,
-          maxWidth: maxBeam || 4.5,
-          maxDepth: maxDraft || 2.5,
+          maxLength,
+          maxWidth: maxBeam,
+          maxDepth: maxDraft,
           powerSupply: power,
           hasWater: water,
           hasWifi: wifi,
@@ -197,7 +203,7 @@ export default function DockModal({
           // Say so — the dock exists, the berths that failed do not, and the
           // operator needs the reason (plan limit, a rejected value) to fix it.
           const why = firstSlotError instanceof Error ? firstSlotError.message : ''
-          toast(translatePortalText(`Dock ${cleanCode} created, but ${berthCount - createdCount} of ${berthCount} berths could not be added${why ? `: ${why}` : ''}`), 'warn')
+          toast(translatePortalTemplate('Dock {{dock}} created, but {{failed}} of {{total}} berths could not be added', { dock: cleanCode, failed: formatPortalNumber(berthCount - createdCount), total: formatPortalNumber(berthCount) }) + (why ? `: ${translatePortalText(why)}` : ''), 'warn')
         } else {
           toast(translatePortalText(`✨ Dock ${cleanCode} created with ${createdCount} berths!`), 'success')
         }

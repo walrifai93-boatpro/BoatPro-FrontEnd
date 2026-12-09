@@ -18,19 +18,19 @@ import { getPortalLanguage } from './i18n/runtime'
 /**
  * Where the portal talks to when nothing else is configured.
  *
- * Overridable at build time with `VITE_PROD_API_URL`, so pointing a build at a
- * new deployment (or an ngrok tunnel for device testing) is a `.env` change
- * rather than an edit to this file — which is what the commented-out ngrok URL
- * that used to sit on the next line really was.
- *
- * `VITE_API_URL` still wins over this; see `getApiUrl`.
+ * Deliberately no hardcoded host. Which server a build talks to is chosen by
+ * the build mode's env file, not by this source:
+ *   npm run build          → .env.production → the client's server (boatpro.club)
+ *   npm run build:staging  → .env.staging    → our test VPS
+ * A hardcoded fallback here used to be `boatpro.kyptronix.net`, which baked our
+ * test server into every client bundle and silently took over whenever an env
+ * file was missing a line. Now a build without a URL fails loudly instead.
  */
-const PROD_API_URL =
-  (import.meta as any).env?.VITE_PROD_API_URL || 'https://boatpro.kyptronix.net/api/v1';
+const PROD_API_URL: string = (import.meta as any).env?.VITE_PROD_API_URL || '';
 
 const getApiUrl = (): string => {
   const envUrl = (import.meta as any).env?.VITE_API_URL;
-  if (envUrl) return envUrl;
+  if (envUrl) return envUrl.replace(/\/+$/, '');
   const useLocal = (import.meta as any).env?.VITE_USE_LOCAL === 'true';
   if (useLocal && typeof window !== 'undefined') {
     const hostname = window.location.hostname;
@@ -41,10 +41,26 @@ const getApiUrl = (): string => {
       return `http://${hostname}:5000/api/v1`;
     }
   }
+  if (!PROD_API_URL) {
+    throw new Error('VITE_API_URL is not set for this build. Set it in .env.production (client) or .env.staging (test).');
+  }
   return PROD_API_URL;
 };
 
 export const API_URL: string = getApiUrl();
+
+/**
+ * Where the backend's non-REST routes live: `/uploads`, `/tutorials`, `/pay`
+ * and `/socket.io`.
+ *
+ * On our VPS the backend owns the whole host, so that is the API URL minus
+ * `/api/v1`. On the client's server nginx forwards `boatpro.club/api/*` to the
+ * backend with the `/api` prefix stripped, so the backend's root is
+ * `https://boatpro.club/api` and that has to be configured, not derived.
+ */
+export const SERVER_URL: string = (
+  (import.meta as any).env?.VITE_SERVER_URL || API_URL.replace(/\/api\/v\d+\/?$/, '')
+).replace(/\/+$/, '');
 
 /** A dead deployment that stored absolute upload URLs. See `fileUrl`. */
 const LEGACY_UPLOAD_ORIGIN = /^https?:\/\/boatpro-1\.onrender\.com/i;
@@ -56,9 +72,9 @@ export function fileUrl(path?: string | null): string | undefined {
   // host that no longer serves them. Rewritten to *this build's* origin rather
   // than to a second hardcoded hostname, so the fixup keeps working wherever
   // the API is pointed next.
-  let cleanPath = path.replace(LEGACY_UPLOAD_ORIGIN, API_URL.replace(/\/api\/v1\/?$/, ''));
+  let cleanPath = path.replace(LEGACY_UPLOAD_ORIGIN, SERVER_URL);
   if (/^https?:\/\//i.test(cleanPath)) return cleanPath;
-  return `${API_URL.replace(/\/api\/v1\/?$/, '')}${cleanPath.startsWith('/') ? '' : '/'}${cleanPath}`;
+  return `${SERVER_URL}${cleanPath.startsWith('/') ? '' : '/'}${cleanPath}`;
 }
 
 /**
@@ -485,8 +501,8 @@ export const get = <T>(path: string, params?: QueryParams, options: ApiRequestOp
   request<T>(`${path}${buildQueryString(params)}`, { ...options, method: 'GET' });
 export const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body ?? {}) });
-export const patch = <T>(path: string, body?: unknown) =>
-  request<T>(path, { method: 'PATCH', body: body instanceof FormData ? body : JSON.stringify(body ?? {}) });
+export const patch = <T>(path: string, body?: unknown, options: ApiRequestOptions = {}) =>
+  request<T>(path, { ...options, method: 'PATCH', body: body instanceof FormData ? body : JSON.stringify(body ?? {}) });
 const put = <T>(path: string, body?: unknown) => request<T>(path, { method: 'PUT', body: JSON.stringify(body ?? {}) });
 export const del = <T>(path: string) => request<T>(path, { method: 'DELETE' });
 
@@ -544,7 +560,43 @@ interface WorkerInviteAcceptResponse {
 }
 
 export const authApi = {
-  login: (email: string, password: string) => post<AuthResponse>('/auth/login', { email, password }),
+  /**
+   * Either a session, or — for an admin or support agent while the
+   * "Two-Factor Authentication" policy is on — `mfaRequired` with no tokens,
+   * finished by `loginMfa`. `devCode` is development-only. `app` lets the
+   * server refuse a customer's or crew member's credentials before any session
+   * exists; each console narrows the roles further (see `finishLogin`).
+   */
+  login: (email: string, password: string) =>
+    post<
+      | AuthResponse
+      | { success: boolean; data: { mfaRequired: true; mfaToken: string; emailHint: string }; devCode?: string }
+    >('/auth/login', { email, password, app: 'portal' }),
+
+  /** Second step of a two-factor sign-in: the emailed 6-digit code. Answers like `login`. */
+  loginMfa: (mfaToken: string, code: string) => post<AuthResponse>('/auth/login/mfa', { mfaToken, code }),
+
+  /** Emails a fresh code for the same pending sign-in (60-second cooldown). */
+  resendLoginMfa: (mfaToken: string) =>
+    post<{ success: boolean; data: { emailHint: string; resendAvailableIn: number }; devCode?: string }>(
+      '/auth/login/mfa/resend',
+      { mfaToken },
+    ),
+
+  /** Public sign-in configuration; the portal reads the inactivity policy from it. */
+  methods: () =>
+    get<{ success: boolean; policies?: { sessionTimeout?: boolean; sessionIdleTimeoutMinutes?: number } }>(
+      '/auth/methods',
+      undefined,
+      { silent: true },
+    ),
+
+  /**
+   * Tells the server the operator is still here. The server measures idle time
+   * by requests, so someone typing a long form for half an hour must not come
+   * back to a refused session.
+   */
+  heartbeat: () => get<Ok<{ user: ApiUser }>>('/auth/me', undefined, { silent: true }),
 
   /** `emailOtpCode` — the 6-digit code from `sendSignupEmailOtp`; the API refuses email sign-up without it. */
   register: (data: { name: string; email: string; password: string; phone?: string; role: string; emailOtpCode?: string }) =>
@@ -567,8 +619,12 @@ export const authApi = {
   forgotPassword: (email: string) => post<{ success: boolean; message: string; devResetCode?: string }>('/auth/forgot-password', { email }),
   resetPassword: (email: string, code: string, newPassword: string) => post<{ success: boolean; message: string }>('/auth/reset-password', { email, code, newPassword }),
 
-  changePassword: (currentPassword: string, newPassword: string) =>
-    patch<Ok<unknown>>('/auth/change-password', { currentPassword, newPassword }),
+  /** Admins only need it: emails the code `changePassword` asks them for (10 min, one resend a minute). */
+  sendPasswordChangeCode: () =>
+    post<Ok<{ required: boolean; emailHint?: string; resendAvailableIn?: number; devCode?: string }>>('/auth/change-password/code', {}),
+  /** Signs out every session, this one included, and returns fresh tokens for this device. */
+  changePassword: (currentPassword: string, newPassword: string, emailCode?: string) =>
+    patch<Ok<{ accessToken?: string; refreshToken?: string }>>('/auth/change-password', { currentPassword, newPassword, ...(emailCode ? { emailCode } : {}) }),
 };
 
 export const workerInviteApi = {
@@ -593,6 +649,102 @@ export const maintWorkerInviteApi = {
 export const crewInviteApi = {
   verify: (token: string) => post<Ok<{ name: string; email: string }>>('/auth/crew-invite/verify', { token }),
   accept: (token: string, password: string) => post<WorkerInviteAcceptResponse>('/auth/crew-invite/accept', { token, password }),
+};
+
+/** Marina staff invites — the accept page signs them into the marina console. */
+export const marinaWorkerInviteApi = {
+  verify: (token: string) =>
+    post<Ok<{ name: string; email: string; marinaName?: string; role?: string }>>('/auth/marina-invite/verify', { token }),
+  accept: (token: string, password: string) => post<WorkerInviteAcceptResponse>('/auth/marina-invite/accept', { token, password }),
+};
+
+// ---------------------------------------------------------------------------
+// Marina staff (the marina console's team) — see backend staff.controller
+// ---------------------------------------------------------------------------
+export const MARINA_STAFF_PERMISSIONS = [
+  'manage_bookings',
+  'check_in',
+  'manage_slots',
+  'manage_pricing',
+  'manage_services',
+  'manage_fuel',
+  'view_reports',
+  'manage_staff',
+] as const;
+export type MarinaStaffPermission = (typeof MARINA_STAFF_PERMISSIONS)[number];
+export type MarinaStaffRole = 'manager' | 'fuel_staff' | 'dock_staff' | 'security' | 'reception';
+export type MarinaStaffStatus = 'invited' | 'pending_approval' | 'active' | 'disabled' | 'revoked' | 'removed';
+
+/** Who the signed-in account is at its marina — hydrates the console's nav and guards. */
+export interface ApiMarinaAccess {
+  isOwner: boolean;
+  kind: 'owner' | 'admin' | 'staff';
+  permissions: MarinaStaffPermission[];
+  marinaId: string;
+  marinaName: string;
+  staffId?: string;
+  role?: MarinaStaffRole;
+}
+
+export interface ApiMarinaTeamMember {
+  id: string;
+  marina: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  avatar?: string;
+  role: MarinaStaffRole;
+  roleLabel: string;
+  title?: string;
+  permissions: MarinaStaffPermission[];
+  status: MarinaStaffStatus;
+  approvalStatus: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  isActive: boolean;
+  invitedAt?: string;
+  acceptedAt?: string;
+  inviteExpires?: string;
+  removedAt?: string;
+  userId?: string;
+  accountRole?: string;
+}
+
+/** What an invite/resend answers with — the link only comes back when the email did not go. */
+export interface MarinaInviteDelivery {
+  emailSent: boolean;
+  inviteUrl?: string;
+  devInviteToken?: string;
+}
+
+export const marinaStaffApi = {
+  list: (params?: { status?: MarinaStaffStatus | 'all'; marinaId?: string }) =>
+    get<
+      Ok<
+        Paginated<ApiMarinaTeamMember> & {
+          permissionKeys: MarinaStaffPermission[];
+          roleKeys: MarinaStaffRole[];
+          roleLabels: Record<MarinaStaffRole, string>;
+          grantable: MarinaStaffPermission[];
+          isOwner: boolean;
+          marinaId: string;
+        }
+      >
+    >('/staff', { limit: 100, ...(params ?? {}) }),
+  invite: (data: {
+    name: string;
+    email: string;
+    phone?: string;
+    role: MarinaStaffRole;
+    title?: string;
+    permissions: MarinaStaffPermission[];
+  }) => post<Ok<{ staff: ApiMarinaTeamMember } & MarinaInviteDelivery>>('/staff/invite', data),
+  resend: (id: string) => post<Ok<{ staff: ApiMarinaTeamMember } & MarinaInviteDelivery>>(`/staff/${id}/resend-invite`),
+  revoke: (id: string) => post<Ok<{ staff: ApiMarinaTeamMember }>>(`/staff/${id}/revoke-invite`),
+  update: (id: string, data: { role?: MarinaStaffRole; title?: string; phone?: string; permissions?: MarinaStaffPermission[] }) =>
+    patch<Ok<{ staff: ApiMarinaTeamMember }>>(`/staff/${id}`, data),
+  setStatus: (id: string, status: 'active' | 'disabled') =>
+    patch<Ok<{ staff: ApiMarinaTeamMember }>>(`/staff/${id}/status`, { status }),
+  remove: (id: string) => del<Ok<unknown>>(`/staff/${id}`),
 };
 
 export const profileApi = {
@@ -675,6 +827,9 @@ export interface MissingDetailItem {
   description: string;
   fixUrl: string;
   actionLabel: string;
+  titleAr?: string;
+  descriptionAr?: string;
+  actionLabelAr?: string;
 }
 
 export interface MarinaCompletenessReport {
@@ -810,8 +965,9 @@ export const marinaApi = {
   createSlot: (pontoonId: string, data: Partial<ApiDockSlot> & { code: string }) =>
     post<Ok<{ slot: ApiDockSlot }>>(`/pontoons/${pontoonId}/slots`, data),
   updateSlot: (id: string, data: Partial<ApiDockSlot>) => patch<Ok<{ slot: ApiDockSlot }>>(`/slots/${id}`, data),
-  setSlotStatus: (id: string, status: SlotStatus, notes?: string) =>
-    patch<Ok<{ slot: ApiDockSlot }>>(`/slots/${id}/status`, { status, notes }),
+  /** `force`: confirmed by the operator — required to take a berth a lease holds out of service. */
+  setSlotStatus: (id: string, status: SlotStatus, notes?: string, force?: boolean) =>
+    patch<Ok<{ slot: ApiDockSlot }>>(`/slots/${id}/status`, { status, notes, ...(force ? { force: true } : {}) }),
   deleteSlot: (id: string) => del<Ok<unknown>>(`/slots/${id}`),
   uploadSlotImages: (id: string, files: File[]) => {
     const fd = new FormData();
@@ -920,6 +1076,15 @@ export interface ApiReservation {
   createdAt: string;
 }
 
+/** What cancelling this lease would refund, from the same rule the cancel endpoint applies. */
+export interface ApiRefundPreview {
+  paidSar: number
+  marinaCancel: { pct: number; amountSar: number }
+  boaterCancel: { pct: number; amountSar: number }
+  fullRefundWindowHours?: number
+  settlementBusinessDays?: string | number
+}
+
 export const reservationsApi = {
   list: (params?: { status?: string; search?: string; page?: number; limit?: number }) =>
     get<Ok<Paginated<ApiReservation> & { statusCounts: Record<string, number> }>>(
@@ -927,7 +1092,7 @@ export const reservationsApi = {
       params
     ),
 
-  one: (id: string) => get<Ok<{ subscription: ApiReservation; movements: ApiMovement[] }>>(`/dock-subscriptions/${id}`),
+  one: (id: string) => get<Ok<{ subscription: ApiReservation; movements: ApiMovement[]; refundPreview?: ApiRefundPreview }>>(`/dock-subscriptions/${id}`),
 
   /** A booking the marina keys in at the desk for an existing BoatPro account. */
   walkIn: (data: {
@@ -1132,6 +1297,8 @@ export interface ApiTrends {
 
 export interface ApiOverview {
   marina: ApiMarina;
+  /** True for a staff account without `view_reports`: the revenue figures are zeroed, not real. */
+  moneyHidden?: boolean;
   berths: Record<string, number>;
   occupancyRate: number;
   trends: ApiTrends;
@@ -1187,6 +1354,8 @@ export interface ApiBerthMapEntry {
     endDate: string;
     totalSar: number;
     subscriber: ApiSubscriber | string;
+    /** True once the boat has been checked in and not yet out — the server's word, not a guess. */
+    isAlongside?: boolean;
   } | null;
   workOrder: { _id: string; code: string; title: string; priority: string; status: string; dueDate?: string } | null;
 }
@@ -1363,6 +1532,8 @@ export interface ApiReview {
     hiddenBy?: string;
     reason?: string;
   };
+  /** Set when the author rewrote the review; shown instead of the first date. */
+  editedAt?: string;
   createdAt: string;
 }
 
@@ -1435,6 +1606,8 @@ export interface ApiNotification {
 }
 
 export const portalApi = {
+  /** The caller's standing at their marina — owner (everything) or staff (their permissions). */
+  myAccess: () => get<Ok<ApiMarinaAccess>>('/marina-portal/my-access'),
   overview: (options?: ApiRequestOptions) => get<Ok<ApiOverview>>('/marina-portal/overview', undefined, options),
   berthMap: () =>
     get<
@@ -1471,7 +1644,8 @@ export const portalApi = {
     get<
       Ok<
         Paginated<ApiInvoice> & {
-          totals: { gross: number; commission: number; net: number; count: number };
+          /** `commission` is everything between gross and net; the split below comes from the server when it has it. */
+          totals: { gross: number; commission: number; net: number; count: number; platformCommission?: number; processingFees?: number; refundCardFees?: number; netAfterRefundFees?: number };
           outstanding: { items: ApiReservation[]; amount: number };
           currency: string;
         }
@@ -1519,7 +1693,7 @@ export const portalApi = {
 // Arrivals & departures
 // ---------------------------------------------------------------------------
 export const movementsApi = {
-  list: (params?: { date?: string; direction?: string; status?: string; from?: string; to?: string; limit?: number }) =>
+  list: (params?: { date?: string; direction?: string; status?: string; from?: string; to?: string; limit?: number; page?: number; sort?: string }) =>
     get<Ok<Paginated<ApiMovement>>>('/berth-movements', params),
   create: (data: {
     subscriptionId?: string;
@@ -1645,8 +1819,12 @@ export const servicesApi = {
     post<Ok<{ service: ApiMarinaService }>>(`/marina-services/manage/${marinaId}`, data),
   update: (id: string, data: Partial<ApiMarinaService>) => patch<Ok<{ service: ApiMarinaService }>>(`/marina-services/${id}`, data),
   remove: (id: string) => del<Ok<unknown>>(`/marina-services/${id}`),
-  setBookingStatus: (id: string, status: 'pending' | 'confirmed' | 'completed' | 'cancelled') =>
-    patch<Ok<{ booking: ApiServiceBooking }>>(`/marina-services/bookings/${id}/status`, { status }),
+  /** `reason` is required when declining (`cancelled`) — the boater is told it. */
+  setBookingStatus: (id: string, status: 'pending' | 'confirmed' | 'completed' | 'cancelled', reason?: string) =>
+    patch<Ok<{ booking: ApiServiceBooking }>>(`/marina-services/bookings/${id}/status`, reason ? { status, reason } : { status }),
+  /** A payment taken at the desk (cash, transfer, card machine) — the board could not complete unpaid requests. */
+  recordPayment: (id: string, method: 'cash' | 'bank_transfer' | 'mada' | 'visa' | 'mastercard') =>
+    post<Ok<{ booking: ApiServiceBooking }>>(`/marina-services/bookings/${id}/pay`, { method }),
 };
 
 // ---------------------------------------------------------------------------
@@ -1883,10 +2061,11 @@ export const chatApi = {
  * `configured: false` means no translation provider is set up on the server.
  */
 export const translateApi = {
-  text: (text: string, to: 'en' | 'ar') =>
+  /** kind 'name' marks a proper name (business, boat, marina…) so brand words are transliterated, not translated. */
+  text: (text: string, to: 'en' | 'ar', kind?: 'name' | 'text') =>
     request<Ok<{ configured: boolean; translation: string; from?: 'en' | 'ar' | null; to?: 'en' | 'ar' }>>('/translate', {
       method: 'POST',
-      body: JSON.stringify({ text, to }),
+      body: JSON.stringify(kind ? { text, to, kind } : { text, to }),
       silent: true,
     }),
 };
@@ -2487,8 +2666,9 @@ export const onboardingApi = {
     longitude?: number;
     vhfChannel?: string;
   }) => post<Ok<{ user: ApiUser }>>('/onboarding/submit', data),
+  /** A 0-priced plan is activated by this call itself (`mode: 'free'`) — nothing to pay. */
   subscriptionCheckout: (packageId?: string, shopperResultUrl?: string, opts?: CheckoutGatewayChoice) =>
-    post<Ok<GatewayCheckoutData & { package: { id: string; name: string; price: number; durationMonths: number } }>>(
+    post<Ok<SubscriptionCheckoutData>>(
       '/onboarding/subscription-checkout',
       { packageId, shopperResultUrl, ...opts }
     ),
@@ -2517,7 +2697,10 @@ export interface ApiAiReviewFlag {
 export interface ApiAiReviewField {
   key: string;
   label: string;
+  /** In the reader's language. */
   value: string;
+  /** What the page printed, when that differs from `value` (translated for the reader). */
+  valueOriginal?: string;
   confidence: number;
 }
 
@@ -2570,13 +2753,18 @@ export interface ApiProviderRegistration {
     nameEn?: string; nameAr?: string; descriptionEn?: string; descriptionAr?: string; region?: string; city?: string;
     address?: string; latitude?: number; longitude?: number; vhfChannel?: string; marinaRef?: string; serviceCategories?: string[];
     /**
-     * Maintenance registrations only, and required for them — a vendor picks
-     * "normal maintenance" or "boat ramp" before they can submit. It was
-     * missing from this type, so the KYC queue rendered every maintenance
-     * application as a workshop and a reviewer approving a boat ramp had no
-     * way to see that is what they were approving.
+     * Maintenance registrations only, and required for them — the vendor's
+     * primary category (an admin-managed MaintenanceCategory key such as
+     * "maintenance" or "boat_ramp"). It was missing from this type, so the KYC
+     * queue rendered every maintenance application as a workshop and a
+     * reviewer approving a boat ramp had no way to see that is what they were
+     * approving.
      */
-    serviceType?: 'maintenance' | 'boat_ramp';
+    serviceType?: string;
+    /** Every category the vendor offers, primary first. */
+    serviceTypes?: string[];
+    /** The admin-defined extra details per category key. */
+    categoryDetails?: MaintenanceCategoryDetails;
   };
   capacity?: { numPontoons?: number; totalBerths?: number; maxBoatLengthFt?: number; maxBoatWidthFt?: number; maxBoatDraftFt?: number };
   facilities: { key: string; available: boolean; detail?: string }[];
@@ -2654,6 +2842,8 @@ export interface AdminProvider {
   name: string;
   email: string;
   phone?: string;
+  /** Maintenance vendors only: the categories they offer (workshop, ramp, …), main one first. */
+  maintenanceCategories?: string[];
   role: 'boat_provider' | 'marina_provider' | 'fuel_provider' | 'maintenance_provider';
   /**
    * `scuba_diver` for an independent diving operator — a `boat_provider` that
@@ -2663,6 +2853,10 @@ export interface AdminProvider {
   providerKind?: 'standard' | 'scuba_diver';
   avatar?: string;
   createdAt: string;
+  /** Set when the owner deleted the account from the app — final; see AdminPortalUser. */
+  deletedAt?: string;
+  deletedBy?: 'self' | 'admin';
+  deletedIdentity?: { name?: string; email?: string; phone?: string };
   business?: {
     businessName?: string;
     businessNameAr?: string;
@@ -2819,7 +3013,8 @@ export interface AdminBoatApproval {
 export const adminApi = {
   listProviders: (params?: { role?: string; status?: string }) =>
     get<Ok<{ providers: AdminProvider[]; statusCounts: Record<string, number> }>>('/admin/providers', params),
-  approve: (id: string, options?: { forceBypassPayment?: boolean }) =>
+  // `expectedStatus`: the status the screen showed — the server answers 409 if it changed meanwhile.
+  approve: (id: string, options?: { forceBypassPayment?: boolean; expectedStatus?: string }) =>
     patch<Ok<{ user: AdminProvider }>>(`/admin/providers/${id}/approve`, options),
   getRegistration: (id: string) =>
     get<
@@ -2842,7 +3037,8 @@ export const adminApi = {
         documentChecklist?: ApiApplicantDocChecklist
       }>
     >(`/admin/providers/${id}/registration`),
-  reject: (id: string, reason: string) => patch<Ok<{ user: AdminProvider }>>(`/admin/providers/${id}/reject`, { reason }),
+  reject: (id: string, reason: string, expectedStatus?: string) =>
+    patch<Ok<{ user: AdminProvider }>>(`/admin/providers/${id}/reject`, { reason, expectedStatus }),
   suspend: (id: string) => patch<Ok<{ user: AdminProvider }>>(`/admin/providers/${id}/suspend`),
   sendSubscriptionReminder: (id: string, message?: string) =>
     post<Ok<{ recipient: string; title: string; body: string; status: string }>>(`/admin/providers/${id}/subscription-reminder`, { message }),
@@ -2879,7 +3075,7 @@ export const adminApi = {
     patch<Ok<{ marina: AdminMarinaApproval }>>(`/admin-portal/marina-approvals/${id}/reject`, { reason }),
 
   // ── Maintenance Shop Approval Workflow ─────────────────────────────────────
-  listMaintShopApprovals: (params?: { approvalStatus?: string; serviceType?: 'maintenance' | 'boat_ramp'; page?: number; limit?: number }) =>
+  listMaintShopApprovals: (params?: { approvalStatus?: string; serviceType?: string; page?: number; limit?: number }) =>
     get<Ok<{ shops: AdminMaintShopApproval[]; total: number; statusCounts: Record<string, number> }>>('/admin-portal/maint-shop-approvals', params),
   approveMaintShop: (id: string) =>
     patch<Ok<{ shop: AdminMaintShopApproval; message: string }>>(`/admin-portal/maint-shop-approvals/${id}/approve`),
@@ -2946,8 +3142,15 @@ export const mapsApi = {
 // ---------------------------------------------------------------------------
 /** One trade the customer asked for, with the hours they estimated. */
 export interface MaintenanceRequestItem { category: string; name: string; hours: number }
+/** A menu item the boater picked, frozen at the price it was listed for. */
+export interface MaintenanceMenuPick { item?: string; name: string; nameAr?: string; priceFrom: number }
 export interface MaintenanceProviderRequest {
   id: string; _id?: string; boatName: string; boatLengthFt?: number; category: string; title: string; description: string;
+  /** The maintenance category booked. Absent on requests made before categories existed. */
+  serviceCategory?: string;
+  servicePackage?: MaintenanceMenuPick;
+  serviceAddOns?: MaintenanceMenuPick[];
+  targetBudget?: number;
   titleAr?: string; descriptionAr?: string;
   priority: string; status: string; location?: string; requestedAt: string; quotedAmount?: number; quoteNotes?: string; quoteNotesAr?: string; scheduledFor?: string;
   /** The customer's answer to `quotedAmount`; absent while they have not answered. */
@@ -3005,6 +3208,8 @@ export interface TechnicianRole { role: string; roleAr?: string; hourlyRate: num
 export interface MaintenanceTechnician {
   id: string; _id?: string; name: string; phone?: string; email?: string; avatar?: string; role: string; roleAr?: string; skills: string[]; tags?: string[]; tagsAr?: string[]; certifications: string[]; certificationsAr?: string[];
   status: 'on_duty' | 'off_duty' | 'on_leave'; mobile: boolean;
+  /** Maintenance categories this person works in. Empty = every category the shop offers. */
+  serviceCategories?: string[];
   /** Source of truth for rates. `role` is the " · "-joined display string derived from this. */
   roles: TechnicianRole[];
   /** Legacy flat rate, only present on technicians created before per-role rates. */
@@ -3098,7 +3303,14 @@ export interface MaintenanceCustomer { id: string; name: string; email: string; 
 
 // A shop's own advertised service menu — distinct from a customer's
 // MaintenanceProviderRequest or an assigned MaintenanceWorkOrder.
-export interface MaintenanceServiceCatalogItem { id: string; _id?: string; name: string; nameAr?: string; category: string; priceFrom: number; turnaroundLabel?: string; turnaroundLabelAr?: string; status: 'active' | 'paused'; jobsCompletedCount: number; rating: number; createdAt?: string }
+export type MaintenanceMenuKind = 'package' | 'add_on'
+/**
+ * One item on a shop's menu: a `package` a boater books, or an `add_on` they
+ * tick on top. Each sits in one of the shop's maintenance categories; the
+ * server fills `serviceCategory` in for items saved before categories existed.
+ * `category` is the trade, and is absent for categories without trades.
+ */
+export interface MaintenanceServiceCatalogItem { id: string; _id?: string; name: string; nameAr?: string; category?: string; serviceCategory?: string; kind?: MaintenanceMenuKind; description?: string; descriptionAr?: string; priceFrom: number; turnaroundLabel?: string; turnaroundLabelAr?: string; status: 'active' | 'paused'; jobsCompletedCount: number; rating: number; createdAt?: string }
 export interface MaintenanceWarranty { id: string; _id?: string; boatName: string; item: string; itemAr?: string; kind: 'parts' | 'service'; vendor?: string; startDate?: string; expiryDate?: string; status: 'active' | 'expiring' | 'expired' | 'claimed' }
 export interface MaintenanceServiceHistoryEntry { id: string; _id?: string; boatName: string; performedAt: string; title: string; titleAr?: string; category: string; technician?: { _id?: string; name?: string; avatar?: string }; cost: number; partsUsed: string[]; partsUsedAr?: string[] }
 export interface BoatHealthSystem { name: string; nameAr?: string; score: number; note: string; noteAr?: string; performedAt?: string }
@@ -3128,12 +3340,16 @@ export interface ApiMaintenanceShop {
   descriptionEn?: string;
   descriptionAr?: string;
   /**
-   * Normal maintenance or a boat ramp. Absent on every shop approved before
-   * the field existed — all of which are workshops — so read it as
-   * `serviceType === 'boat_ramp' ? … : 'maintenance'` rather than trusting it
+   * The primary maintenance category (a MaintenanceCategory key). Absent on
+   * every shop approved before the field existed — all of which are
+   * workshops — so read it through `shopCategoryKeys` rather than trusting it
    * to be set.
    */
-  serviceType?: 'maintenance' | 'boat_ramp';
+  serviceType?: string;
+  /** Every category the shop offers, primary first. Absent on single-category shops. */
+  serviceTypes?: string[];
+  /** The admin-defined extra details per category key. */
+  categoryDetails?: MaintenanceCategoryDetails;
   serviceCategories: string[];
   region?: string;
   city?: string;
@@ -3182,6 +3398,9 @@ export interface MaintMissingItem {
   description: string;
   fixUrl: string;
   actionLabel: string;
+  titleAr?: string;
+  descriptionAr?: string;
+  actionLabelAr?: string;
 }
 
 export interface MaintCompletenessReport {
@@ -3200,6 +3419,47 @@ export interface AdminMaintShopApproval extends ApiMaintenanceShop {
   provider?: { _id?: string; name?: string; email?: string; avatar?: string; business?: { businessName?: string } };
   completeness?: MaintCompletenessReport;
   createdAt?: string;
+}
+
+// ── Maintenance categories (admin-managed: Normal maintenance, Boat ramp, …) ──
+export type MaintenanceCategoryFieldType = 'number' | 'text' | 'boolean'
+export interface MaintenanceCategoryField {
+  key: string; labelEn: string; labelAr?: string; type: MaintenanceCategoryFieldType; unitEn?: string; unitAr?: string; required: boolean
+}
+export interface MaintenanceCategory {
+  key: string
+  nameEn: string; nameAr: string
+  shortEn?: string; shortAr?: string
+  descriptionEn?: string; descriptionAr?: string
+  /** An Ionicons name from a fixed set; see `shared/maintCategories`. */
+  icon: string
+  tint: string
+  sortOrder: number
+  isActive: boolean
+  builtIn: boolean
+  /** Which booking steps apply: trades to pick, workers on staff, a day and start time. */
+  features: { trades: boolean; workers: boolean; slots: boolean }
+  fields: MaintenanceCategoryField[]
+}
+export interface AdminMaintenanceCategory extends MaintenanceCategory {
+  usage?: { shops: number; plans: number; addOns: number; menuItems: number; technicians: number; requests: number }
+}
+/** Extra details per category key: `{ boat_ramp: { lanes: 2 } }`. */
+export type MaintenanceCategoryDetails = Record<string, Record<string, string | number | boolean>>
+
+export type MaintenanceCategoryInput = Partial<Omit<MaintenanceCategory, 'builtIn' | 'sortOrder' | 'fields'>> & {
+  fields?: Partial<MaintenanceCategoryField>[]
+}
+
+export const maintenanceCategoryApi = {
+  /** Every category, deactivated ones flagged. Public. */
+  list: () => get<Ok<{ categories: MaintenanceCategory[] }>>('/maintenance-portal/service-categories'),
+  adminList: () => get<Ok<{ categories: AdminMaintenanceCategory[] }>>('/admin-portal/maintenance-categories'),
+  create: (body: MaintenanceCategoryInput) => post<Ok<{ category: MaintenanceCategory }>>('/admin-portal/maintenance-categories', body),
+  update: (key: string, body: MaintenanceCategoryInput) =>
+    patch<Ok<{ category: MaintenanceCategory }>>(`/admin-portal/maintenance-categories/${encodeURIComponent(key)}`, body),
+  reorder: (keys: string[]) => post<Ok<{ categories: MaintenanceCategory[] }>>('/admin-portal/maintenance-categories/reorder', { keys }),
+  remove: (key: string) => del<Ok<null>>(`/admin-portal/maintenance-categories/${encodeURIComponent(key)}`),
 }
 
 export const maintenanceShopApi = {
@@ -3343,7 +3603,22 @@ export interface AdminPortalUser extends ApiUser {
   createdAt: string
   /** When the phone number was proven by OTP — a customer's verification. */
   phoneVerifiedAt?: string
+  /**
+   * Set when the owner deleted the account from the app (`deletedBy: 'self'`).
+   * Final: the API refuses to reactivate or otherwise change it.
+   */
+  deletedAt?: string
+  deletedBy?: 'self' | 'admin'
+  /**
+   * A deleted provider's original sign-in identifiers — the live `email` is a
+   * `deleted-…@deleted.invalid` placeholder by then. Customers are erased, so
+   * they never have one.
+   */
+  deletedIdentity?: { name?: string; email?: string; phone?: string }
 }
+
+/** Whether an account was deleted by its owner — see `AdminPortalUser.deletedAt`. */
+export const isDeletedAccount = (u: { deletedAt?: string | null } | null | undefined): boolean => !!u?.deletedAt
 
 /** What one person has actually bought — real figures, netted for refunds. */
 export interface AdminUserStats {
@@ -3360,11 +3635,39 @@ export interface AdminWorkerApproval {
   email?: string;
   role: string;
   providerName: string;
+  /** Maintenance workers only: the categories they work in. Empty = every category their shop offers. */
+  serviceCategories?: string[];
   /** Where they work: a crew member's boats, a station, a marina. */
   location?: string;
   status: WorkerApprovalStatus;
+  /** Where the staff record is (an invite not yet accepted, waiting on approval…). */
+  stage?: 'invited' | 'pending_approval' | 'active' | 'disabled' | 'revoked' | 'removed';
+  phone?: string;
+  /** False for staff with no app account yet — a technician on the roster, an unaccepted invite. */
+  hasLogin?: boolean;
   rejectionReason?: string;
   createdAt: string;
+}
+
+/** `GET /admin-portal/users?withDetails=true` — what kind of account each row is (see adminUserDetails.service). */
+export interface AdminAccountDetails {
+  phone?: string;
+  city?: string;
+  country?: string;
+  lastActiveAt?: string;
+  business?: { name?: string; city?: string; onboardingStatus?: string; billingModel?: string; commissionRate?: number; providerKind?: string };
+  employment?: {
+    kind: 'fuel' | 'maintenance' | 'marina' | 'boat';
+    employerId?: string;
+    employerName: string;
+    workplace?: string;
+    staffRole?: string;
+    approvalStatus: string;
+    staffStatus?: string;
+    rejectionReason?: string;
+  };
+  adminTeam?: { scope: 'owner' | 'team'; department?: string; title?: string; status?: string; pages: number };
+  supportAgent?: { status: string; available: boolean; capacity: number; desks: string[] };
 }
 
 export interface ApiVendor {
@@ -3398,13 +3701,33 @@ export interface ApiAdminEmergency {
   createdAt: string;
 }
 
+export type CouponScope = 'all' | 'dock' | 'berth' | 'trip' | 'fuel' | 'service' | 'maintenance' | 'plan'
+/** What a BoatPro plan code puts on the provider's plan. */
+export interface ApiCouponPlanOffer {
+  appliesTo: 'subscription' | 'commission'
+  offerKind: 'percent_off' | 'amount_off' | 'fixed_price' | 'rate_override' | 'fee_override'
+  value: number
+  /** Subscription: paid billing periods it lasts. */
+  maxCycles?: number
+  /** Commission: months from redemption it lasts. */
+  months?: number
+  /** iOS: the App Store product sold at the discounted price. */
+  appleProductId?: string
+}
 export interface ApiCoupon {
   _id: string;
   code: string;
   description?: string;
-  discountPct: number;
+  kind?: 'service' | 'plan';
+  issuer?: 'platform' | 'business';
+  audience?: 'customer' | 'boat_provider';
+  discountType?: 'percent' | 'amount';
+  discountPct?: number;
+  /** SAR off, for a fixed-amount code. */
+  discountAmount?: number;
   maxDiscount?: number;
-  scope: 'all' | 'dock' | 'trip' | 'fuel' | 'service';
+  scope: CouponScope;
+  planOffer?: ApiCouponPlanOffer;
   applicableTripId?: string;
   expiresAt?: string;
   usageLimit?: number;
@@ -3414,32 +3737,23 @@ export interface ApiCoupon {
   createdAt: string;
   updatedAt: string;
 }
+/** One use of a code: who, on what, and whether it was given back. */
+export interface ApiCouponRedemption {
+  _id: string
+  user?: { _id: string; name?: string; email?: string; business?: { businessName?: string } } | string
+  refType: string
+  refId: string
+  discountAmount: number
+  status?: 'active' | 'released'
+  createdAt: string
+}
+export type CouponInput = Partial<Omit<ApiCoupon, '_id' | 'usedCount' | 'createdAt' | 'updatedAt' | 'issuer' | 'audience'>> & { code?: string }
 export const couponsApi = {
-  list: (params?: { page?: number; limit?: number }) => get<Ok<Paginated<ApiCoupon>>>('/coupons', params),
-  create: (data: {
-    code: string;
-    description?: string;
-    discountPct: number;
-    maxDiscount?: number;
-    scope?: ApiCoupon['scope'];
-    applicableTripId?: string;
-    expiresAt?: string;
-    usageLimit?: number;
-    perUserLimit?: number;
-    isActive?: boolean;
-  }) => post<Ok<{ coupon: ApiCoupon }>>('/coupons', data),
-  update: (id: string, data: Partial<{
-    code: string;
-    description: string;
-    discountPct: number;
-    maxDiscount: number;
-    scope: ApiCoupon['scope'];
-    expiresAt: string;
-    usageLimit: number;
-    perUserLimit: number;
-    isActive: boolean;
-  }>) => patch<Ok<{ coupon: ApiCoupon }>>(`/coupons/${id}`, data),
+  list: (params?: { page?: number; limit?: number; kind?: 'service' | 'plan' }) => get<Ok<Paginated<ApiCoupon>>>('/coupons', params),
+  create: (data: CouponInput & { code: string }) => post<Ok<{ coupon: ApiCoupon }>>('/coupons', data),
+  update: (id: string, data: CouponInput) => patch<Ok<{ coupon: ApiCoupon }>>(`/coupons/${id}`, data),
   remove: (id: string) => del<Ok<{ coupon?: ApiCoupon }>>(`/coupons/${id}`),
+  redemptions: (id: string) => get<Ok<{ code: string; items: ApiCouponRedemption[] }>>(`/coupons/${id}/redemptions`),
   usageAnalytics: () =>
     get<Ok<{ stats: { couponId: string; code: string; scope: string; redemptions: number; totalDiscount: number }[] }>>(
       '/coupons/analytics/usage'
@@ -3495,6 +3809,8 @@ export interface ApiDocRequirements {
   }[];
   rules: Record<DocumentedProviderType, DocRequirementRule>;
   defaults: Record<DocumentedProviderType, DocRequirementRule>;
+  /** Per provider type, documents the server never asks for whatever is saved (fuel: no identity document). */
+  neverAsked?: Partial<Record<DocumentedProviderType, string[]>>;
   /** Types the admin has saved; the rest are on the defaults. */
   customised: DocumentedProviderType[];
   /** Per document type: does a clean automated reading approve the upload without a person? */
@@ -3519,6 +3835,25 @@ export const testingToolsApi = {
   adminGet: () => get<Ok<ApiTestingTools>>('/testing-tools/admin'),
   /** Admin: switch the "Fake fill" button on the provider signup forms on or off. */
   update: (data: { fakeFillEnabled: boolean }) => patch<Ok<ApiTestingTools>>('/testing-tools', data),
+};
+
+/** Admin → Launch mode: the customer app's pre-launch "Coming soon" switches, with who last changed them. */
+export interface ApiLaunchMode {
+  enabled: boolean;
+  /** The bundled demo showcase; only shows while `enabled` is on. */
+  showDemo: boolean;
+  bannerEn: string;
+  bannerAr: string;
+  updatedAt?: string;
+  updatedBy?: { _id?: string; name?: string; email?: string } | null;
+}
+
+export const launchModeApi = {
+  /** Admin: the switches and banner text plus who last changed them. */
+  adminGet: () => get<Ok<ApiLaunchMode>>('/launch-mode/admin'),
+  /** Admin: change any of the switches or banner lines (each banner ≤ 160 characters). */
+  update: (data: Partial<Pick<ApiLaunchMode, 'enabled' | 'showDemo' | 'bannerEn' | 'bannerAr'>>) =>
+    patch<Ok<ApiLaunchMode>>('/launch-mode', data),
 };
 
 // ---------------------------------------------------------------------------
@@ -3650,7 +3985,8 @@ export interface AIDocument {
   declaredType?: string;
   status: 'queued' | 'analyzing' | 'analyzed' | 'needs_review' | 'approved' | 'rejected' | 'failed';
   failureReason?: string;
-  fields: { key: string; label: string; value: string; confidence: number }[];
+  /** `value` is in the reader's language; `valueOriginal` is what the page printed, when that differs. */
+  fields: { key: string; label: string; value: string; valueOriginal?: string; confidence: number }[];
   missingFields: { key: string; label: string; required: boolean }[];
   validation: {
     code: string
@@ -3798,8 +4134,11 @@ export const adminPortalApi = {
    * keyed by user id. Empty otherwise — it costs two extra aggregates, so only
    * the screens that display spend ask for it.
    */
-  users: (params?: Record<string, string | number | boolean | undefined>) => get<Ok<Paginated<AdminPortalUser> & { roleCounts: Record<string, number>; stats: Record<string, AdminUserStats> }>>('/admin-portal/users', params),
+  users: (params?: Record<string, string | number | boolean | undefined>) => get<Ok<Paginated<AdminPortalUser> & { roleCounts: Record<string, number>; stats: Record<string, AdminUserStats>; details?: Record<string, AdminAccountDetails> }>>('/admin-portal/users', params),
   updateUser: (id: string, body: { isActive?: boolean; onboardingStatus?: string }) => patch<Ok<{ user: AdminPortalUser }>>(`/admin-portal/users/${id}`, body),
+  /** Sets the password and signs them out everywhere; `emailed` is whether BoatPro's own mail went out. */
+  setUserPassword: (id: string, body: { password: string; emailToUser?: boolean }) =>
+    post<Ok<{ id: string; emailed: boolean }>>(`/admin-portal/users/${id}/password`, body),
   workerApprovals: (status: WorkerApprovalStatus | 'all' = 'pending', kind?: AdminWorkerApproval['kind'] | 'all') =>
     get<Ok<{ items: AdminWorkerApproval[]; total: number }>>('/admin-portal/worker-approvals', {
       status,
@@ -3808,8 +4147,8 @@ export const adminPortalApi = {
   reviewWorker: (kind: AdminWorkerApproval['kind'], id: string, decision: 'approved' | 'rejected', reason?: string) =>
     patch<Ok<{ id: string; kind: string; status: WorkerApprovalStatus }>>(`/admin-portal/worker-approvals/${kind}/${id}`, { decision, reason }),
   // 100, the API's cap — without it the queue served its default of 20.
-  fuelStationApprovals: (approvalStatus?: string) =>
-    get<Ok<{ stations: any[]; total: number; statusCounts: Record<string, number> }>>('/admin-portal/fuel-station-approvals', { limit: 100, ...(approvalStatus ? { approvalStatus } : {}) }),
+  fuelStationApprovals: (approvalStatus?: string, page = 1) =>
+    get<Ok<{ stations: any[]; total: number; statusCounts: Record<string, number> }>>('/admin-portal/fuel-station-approvals', { limit: 100, page, ...(approvalStatus ? { approvalStatus } : {}) }),
   approveFuelStation: (id: string) => patch<Ok<{ station: any }>>(`/admin-portal/fuel-station-approvals/${id}/approve`),
   rejectFuelStation: (id: string, reason: string) => patch<Ok<{ station: any }>>(`/admin-portal/fuel-station-approvals/${id}/reject`, { reason }),
   marinaApprovals: (approvalStatus?: string) =>
@@ -3849,7 +4188,9 @@ export const adminPortalApi = {
     get<Ok<Paginated<ApiAdminEmergency> & { statusCounts: Record<string, number> }>>('/admin-portal/emergencies', params),
   // Admin resolves an SOS — hits the existing customer-emergency endpoint (not admin-portal-prefixed).
   resolveEmergency: (id: string) => patch<Ok<{ emergency: ApiAdminEmergency }>>(`/emergency/${id}/resolve`),
-  announce: (body: { title: string; body: string; titleAr?: string; bodyAr?: string; role?: string }) => post<Ok<{ recipients: number }>>('/admin-portal/announcements', body),
+  /** `role`: one role or several; `channels`: push is always sent, add 'email' to email it too. */
+  announce: (body: { title: string; body: string; titleAr?: string; bodyAr?: string; role?: string | string[]; channels?: Array<'push' | 'email'> }) =>
+    post<Ok<{ recipients: number }>>('/admin-portal/announcements', body),
   reports: () => get<Ok<any>>('/admin-portal/reports'),
   commissionRevenue: (params?: { role?: string }) => get<Ok<{ totals: ApiRevenueTotals; providers: ApiCommissionRevenueRow[] }>>('/admin-portal/revenue/commission', params),
   packageRevenue: (params?: { role?: string }) => get<Ok<ApiPackageRevenue>>('/admin-portal/revenue/packages', params),
@@ -3863,7 +4204,8 @@ export const adminPortalApi = {
   scanForFraud: () => post<Ok<{ created: number; updated: number }>>('/admin-portal/fraud/scan'),
   updateFraudAlert: (id: string, status: ApiFraudAlert['status']) => patch<Ok<{ alert: ApiFraudAlert }>>(`/admin-portal/fraud/alerts/${id}`, { status }),
   securitySettings: () => get<Ok<{ settings: { key: string; enabled: boolean }[] }>>('/admin-portal/security-settings'),
-  updateSecuritySetting: (key: string, enabled: boolean) => patch<Ok<{ setting: { key: string; enabled: boolean } }>>(`/admin-portal/security-settings/${key}`, { enabled }),
+  // The switch dims itself while saving; the full-screen overlay hid the very card being changed.
+  updateSecuritySetting: (key: string, enabled: boolean) => patch<Ok<{ setting: { key: string; enabled: boolean } }>>(`/admin-portal/security-settings/${key}`, { enabled }, { noOverlay: true }),
   /** `switchable: false` (document reading): listed for its instructions only — it has no on/off switch. */
   aiModules: () => get<Ok<{ modules: { key: string; enabled: boolean; switchable?: boolean; metric: string; instructions?: { prompts: number; customised: number; rules: number } }[] }>>('/admin-portal/ai-modules'),
   /** `handedOff`: open AI chats moved to people when the chat assistant is switched off. */
@@ -3913,6 +4255,57 @@ export interface ApiFraudAlert {
 /** Admin-configured resource caps, keyed by the vocabulary in `packageLimitApi.limitKeys()`. `null` = unlimited. */
 export type PackageLimits = Record<string, number | null>;
 
+/**
+ * One introductory price step of a subscription package. Steps run back to back
+ * from a provider's first paid period; `periods` counts billing cycles of the
+ * package's `durationMonths` (so months, on a monthly package). After the last
+ * step the package's regular `price` applies.
+ */
+export interface SubscriptionPricingPhaseData {
+  periods: number;
+  /** What the step charges per period. The server resolves it for discount steps. */
+  price: number;
+  /**
+   * How the step was written: `percent` = `discountValue`% off the regular price,
+   * `amount` = `discountValue` SAR off it, absent/`price` = `price` as typed.
+   * Discount steps follow the regular price if it is edited later.
+   */
+  discountType?: 'percent' | 'amount' | 'price';
+  discountValue?: number;
+  label?: string;
+}
+
+/** One introductory step of a commission tier, in calendar months from the day the provider joined it. */
+export interface CommissionPricingPhaseData {
+  months: number;
+  /** For a percentage tier. The server resolves it for discount steps. */
+  commissionPercentage?: number;
+  /** For a fixed-fee tier. The server resolves it for discount steps. */
+  fixedAmountSar?: number;
+  /** `percent` = `discountValue`% off the tier's regular rate / fee; absent/`rate` = the figure as typed. */
+  discountType?: 'percent' | 'rate';
+  discountValue?: number;
+  label?: string;
+}
+
+/** A package's schedule, ready to print — built by the server so every screen words it the same way. */
+export interface PricingStepView {
+  /** 1-based introductory step, or `null` for the regular price that follows them. */
+  index: number | null;
+  fromMonth: number;
+  /** `null` = "and every month after". */
+  toMonth: number | null;
+  price?: number;
+  rate?: number;
+  fixedAmount?: number;
+  /** Set when the step was written as a discount on the regular price. */
+  discountType?: 'percent' | 'amount';
+  discountValue?: number;
+  label?: string;
+  /** e.g. "Months 2–4: SAR 250 / month (50% off)". */
+  text: string;
+}
+
 export interface SubscriptionPackageData {
   _id?: string;
   id?: string;
@@ -3923,10 +4316,16 @@ export interface SubscriptionPackageData {
   price: number;
   description?: string;
   limits?: PackageLimits;
+  /** Introductory pricing before `price`. Send `[]` to remove every step. */
+  pricingPhases?: SubscriptionPricingPhaseData[];
+  /** Read-only: the full schedule including the regular price, from the listing endpoint. */
+  schedule?: PricingStepView[];
   sortOrder?: number;
   isActive?: boolean;
   /** false = hidden — only selectable via a `PlanInvite` code. */
   isPublic?: boolean;
+  /** Maintenance only: the category this plan is sold to. Absent/null = every category. */
+  serviceCategory?: string | null;
 }
 
 export type CommissionType = 'percentage' | 'fixed';
@@ -3942,11 +4341,189 @@ export interface CommissionPackageData {
   fixedAmountSar?: number;
   description?: string;
   limits?: PackageLimits;
+  /** Introductory steps before the tier's own rate. Send `[]` to remove every step. */
+  pricingPhases?: CommissionPricingPhaseData[];
+  /** Read-only: the full schedule including the regular rate, from the listing endpoint. */
+  schedule?: PricingStepView[];
   sortOrder?: number;
   isActive?: boolean;
   /** false = hidden — only selectable via a `PlanInvite` code. */
   isPublic?: boolean;
+  /** Maintenance only: the category this plan is sold to. Absent/null = every category. */
+  serviceCategory?: string | null;
 }
+
+// ── Provider offers & plan control (admin) ──────────────────────────────────
+
+/**
+ * How an admin offer changes a provider's price.
+ * Subscription: `percent_off` (value = %), `amount_off` (SAR off each period), `fixed_price` (SAR per period).
+ * Commission: `percent_off` (value = % off the commission), `rate_override` (value = % per booking), `fee_override` (SAR per booking).
+ */
+export type OfferKind = 'percent_off' | 'amount_off' | 'fixed_price' | 'rate_override' | 'fee_override';
+export type OfferTarget = 'subscription' | 'commission';
+export type OfferStatus = 'active' | 'scheduled' | 'revoked' | 'expired' | 'used_up' | 'superseded';
+
+export const SUBSCRIPTION_OFFER_KINDS: OfferKind[] = ['percent_off', 'amount_off', 'fixed_price'];
+export const COMMISSION_OFFER_KINDS: OfferKind[] = ['percent_off', 'rate_override', 'fee_override'];
+
+/** An offer as the provider may see it. */
+export interface OfferView {
+  id: string;
+  appliesTo: OfferTarget;
+  kind: OfferKind;
+  value: number;
+  title: string;
+  startsAt?: string;
+  endsAt?: string;
+  maxCycles?: number;
+  usedCycles: number;
+  /** Periods still to be discounted on a capped subscription offer; `null` = uncapped. */
+  remainingCycles: number | null;
+  /** Effective status now — an `active` row past its end date reads `expired`. */
+  status: OfferStatus;
+  /** "50% off", "SAR 100 off", "SAR 250 per period", "5% commission", "SAR 3 per booking". */
+  summary: string;
+}
+
+/** An offer in the admin console — adds who it is for and the internal bookkeeping. */
+export interface AdminOfferData extends OfferView {
+  providerId: string;
+  providerName?: string;
+  businessName?: string;
+  providerType?: ProviderTypeKey;
+  /** Internal note, never shown to the provider. */
+  note?: string;
+  createdAt: string;
+  createdByName?: string;
+  revokedAt?: string;
+  revokeReason?: string;
+}
+
+export interface CreateOfferInput {
+  /** One or more providers; one offer row is created per provider. */
+  providerIds: string[];
+  appliesTo: OfferTarget;
+  kind: OfferKind;
+  value: number;
+  title: string;
+  note?: string;
+  /** ISO date; omitted = now. */
+  startsAt?: string;
+  /** ISO date; omitted = open-ended. */
+  endsAt?: string;
+  /** Subscription only: how many paid periods it discounts. */
+  maxCycles?: number;
+}
+
+/** What the next subscription period costs this provider, and why. */
+export interface SubscriptionQuoteData {
+  packageId: string;
+  packageName: string;
+  durationMonths: number;
+  currency: string;
+  regularPrice: number;
+  /** Which paid period of the package this is (1 = first). */
+  cycleNumber: number;
+  phase: { index: number; label?: string; firstPeriod: number; lastPeriod: number; price: number } | null;
+  /** Price before the provider's offer. */
+  listPrice: number;
+  offer: OfferView | null;
+  discount: number;
+  /** What will actually be charged. */
+  amount: number;
+}
+
+export interface CommissionFiguresData {
+  commissionType: 'percentage' | 'fixed';
+  rate: number;
+  fixedAmount: number;
+}
+
+/** The commission in force right now — the tier, stepped by its intro phase and the provider's offer. */
+export interface EffectiveCommissionData extends CommissionFiguresData {
+  regular: CommissionFiguresData;
+  monthNumber: number | null;
+  phase: { index: number; label?: string; fromMonth: number; toMonth: number } | null;
+  offer: { offerId: string; kind: OfferKind; value: number; title?: string; endsAt?: string } | null;
+}
+
+/**
+ * Why `nextRenewal` is not a plain renewal of the current package.
+ * - `scheduled_change`: another subscription package takes over on `effectiveAt`;
+ *   `nextRenewal` is quoted for that package (`packageName`). Renewing early is
+ *   refused until the change has taken effect.
+ * - `switching_to_commission`: the account moves to commission on `effectiveAt`;
+ *   there is no next renewal (`nextRenewal` is null).
+ * - `cancelling`: the provider cancelled; the plan ends on `effectiveAt` and
+ *   `nextRenewal` is null unless they reactivate.
+ */
+export interface RenewalNote {
+  reason: 'scheduled_change' | 'switching_to_commission' | 'cancelling';
+  effectiveAt?: string;
+  packageName?: string;
+}
+
+/** `pricing` on the provider's own dashboard: what their next period costs, the commission in force, their offers. */
+export interface ProviderPricingView {
+  subscription: { nextRenewal: SubscriptionQuoteData | null; schedule: PricingStepView[]; renewalNote?: RenewalNote | null } | null;
+  commission: { effective: EffectiveCommissionData; schedule: PricingStepView[] } | null;
+  offers: OfferView[];
+}
+
+/** Everything the admin needs to see and change about one provider's plan. */
+export interface ProviderBillingSnapshot {
+  provider: { id: string; name: string; email: string; businessName: string; providerType: ProviderTypeKey; status: string };
+  billingModel: 'subscription' | 'commission' | null;
+  planKind: PlanKind | null;
+  subscription: {
+    package: SubscriptionPackageData | null;
+    startedAt?: string | null;
+    expiry?: string | null;
+    /** From the server's subscription lifecycle (active / expiring / grace / expired …). */
+    lifecycleStatus?: string | null;
+    cancelAtPeriodEnd?: boolean;
+    /** Quoted for the package that will actually renew — see `RenewalNote`. */
+    nextRenewal: SubscriptionQuoteData | null;
+    renewalNote?: RenewalNote | null;
+    schedule: PricingStepView[];
+  } | null;
+  commission: {
+    package: CommissionPackageData | null;
+    effective: EffectiveCommissionData;
+    planStartedAt?: string | null;
+    schedule: PricingStepView[];
+  } | null;
+  scheduledChange: { billingModel?: 'subscription' | 'commission'; packageId?: string; packageName?: string; effectiveAt?: string } | null;
+  /** Every offer for this provider, newest first, ended ones included. */
+  offers: AdminOfferData[];
+  /** Most recent plan changes. */
+  history: PackageHistoryEntry[];
+  /** Active packages for this provider's type, hidden ones included. */
+  availablePackages: { subscription: SubscriptionPackageData[]; commission: CommissionPackageData[] };
+}
+
+export interface ChangeProviderPlanInput {
+  billingModel: 'subscription' | 'commission';
+  packageId: string;
+  /** `period_end` is only valid while the provider has an unexpired subscription. */
+  when: 'now' | 'period_end';
+  /**
+   * Subscription target, when the provider has no unexpired subscription to keep:
+   * `complimentary` grants the first period free (recorded at SAR 0),
+   * `require_payment` makes the provider pay before the plan is live.
+   * Ignored (the current expiry is kept) when they are already mid-period.
+   */
+  firstPeriod?: 'complimentary' | 'require_payment';
+  /** Commission target: restart the tier's introductory steps from today (default true). */
+  restartIntro?: boolean;
+  /** Recorded on the plan history and audit log. */
+  note?: string;
+  /** Default true. */
+  notifyProvider?: boolean;
+}
+
+/** A provider row in the monetization overview. */
 
 export type ProviderTypeKey = 'boat_provider' | 'marina_provider' | 'fuel_provider' | 'maintenance_provider';
 
@@ -3971,6 +4548,10 @@ export interface MonetizationProvider {
   /** The flat cut per transaction on a fixed-fee plan; 0 otherwise. */
   commissionFixedAmount?: number;
   walletBalance: number;
+  /** Live and upcoming admin offers for this provider. */
+  offers?: OfferView[];
+  /** Commission provider: the terms in force today (intro step / offer applied). `null` for subscribers. */
+  effectiveCommission?: EffectiveCommissionData | null;
 }
 
 export interface MonetizationStats {
@@ -4115,7 +4696,7 @@ export interface ModelChangeRequest {
   toModel: 'subscription' | 'commission';
   requestedPackageId?: string;
   reason?: string;
-  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'completed';
   rejectionReason?: string;
   reviewedAt?: string;
   createdAt: string;
@@ -4354,12 +4935,16 @@ export const tripApi = {
 };
 
 export const monetizationApi = {
-  listSubscriptionPackages: (providerType?: string, activeOnly?: boolean) => get<Ok<{ packages: SubscriptionPackageData[] }>>('/monetization/subscription-packages', { providerType, activeOnly }),
+  /**
+   * `serviceCategory` (maintenance): only plans for these categories (comma-separated) and the ones for
+   * every category. Without it, a signed-in maintenance vendor is narrowed to their own categories.
+   */
+  listSubscriptionPackages: (providerType?: string, activeOnly?: boolean, serviceCategory?: string) => get<Ok<{ packages: SubscriptionPackageData[] }>>('/monetization/subscription-packages', { providerType, activeOnly, serviceCategory }),
   createSubscriptionPackage: (data: Partial<SubscriptionPackageData>) => post<Ok<{ package: SubscriptionPackageData }>>('/monetization/subscription-packages', data),
   updateSubscriptionPackage: (id: string, data: Partial<SubscriptionPackageData>) => patch<Ok<{ package: SubscriptionPackageData }>>(`/monetization/subscription-packages/${id}`, data),
   deleteSubscriptionPackage: (id: string) => del<Ok<{ message: string }>>(`/monetization/subscription-packages/${id}`),
 
-  listCommissionPackages: (providerType?: string, activeOnly?: boolean) => get<Ok<{ packages: CommissionPackageData[] }>>('/monetization/commission-packages', { providerType, activeOnly }),
+  listCommissionPackages: (providerType?: string, activeOnly?: boolean, serviceCategory?: string) => get<Ok<{ packages: CommissionPackageData[] }>>('/monetization/commission-packages', { providerType, activeOnly, serviceCategory }),
   createCommissionPackage: (data: Partial<CommissionPackageData>) => post<Ok<{ package: CommissionPackageData }>>('/monetization/commission-packages', data),
   updateCommissionPackage: (id: string, data: Partial<CommissionPackageData>) => patch<Ok<{ package: CommissionPackageData }>>(`/monetization/commission-packages/${id}`, data),
   deleteCommissionPackage: (id: string) => del<Ok<{ message: string }>>(`/monetization/commission-packages/${id}`),
@@ -4367,8 +4952,10 @@ export const monetizationApi = {
   overview: (params?: Record<string, string | number | boolean | undefined>) =>
     get<Ok<{ stats: MonetizationStats; providers: MonetizationProvider[] }>>('/monetization/overview', params),
   /** The signed-in provider's own subscription/commission dashboard (plan, usage-adjacent revenue, renewal/payout history). */
-  providerDashboard: () => get<Ok<Record<string, any>>>('/monetization/provider-dashboard'),
-  renewSubscription: (providerId: string, durationMonths = 1, packageId?: string) => post<Ok<any>>('/monetization/renew-subscription', { providerId, durationMonths, packageId }),
+  providerDashboard: () => get<Ok<Record<string, any> & { pricing?: ProviderPricingView }>>('/monetization/provider-dashboard'),
+  /** `paymentReference` set → recorded as paid revenue; blank → a complimentary extension (SAR 0). */
+  renewSubscription: (providerId: string, durationMonths = 1, packageId?: string, paymentReference?: string) =>
+    post<Ok<any>>('/monetization/renew-subscription', { providerId, durationMonths, packageId, paymentReference }),
   suspendExpired: () => post<Ok<{ suspendedCount: number }>>('/monetization/suspend-expired'),
   /**
    * One week's payouts, built on demand.
@@ -4425,9 +5012,9 @@ export const monetizationApi = {
   /** The resolved payout account — own, or admin `?providerId=`. IBAN comes back masked. */
   payoutBank: (providerId?: string) => get<Ok<PayoutBankView>>('/monetization/payout-bank', { providerId }),
   setPayoutBank: (data: PayoutBankInput) => put<Ok<{ bank: PayoutBankView['bank'] }>>('/monetization/payout-bank', data),
-  /** Self-serve platform subscription (re)payment — prepares a HyperPay checkout. */
+  /** Self-serve platform subscription (re)payment — prepares a HyperPay checkout, or renews a free plan outright. */
   subscriptionCheckout: (packageId?: string, opts?: CheckoutGatewayChoice) =>
-    post<Ok<GatewayCheckoutData & { package: { id: string; name: string; price: number; durationMonths: number } }>>(
+    post<Ok<SubscriptionCheckoutData>>(
       '/monetization/subscription/checkout',
       { packageId, ...opts }
     ),
@@ -4460,7 +5047,7 @@ export const monetizationApi = {
     const res = await fetch(`${API_URL}/monetization/reports${qs({ ...params, format: 'xlsx' })}`, {
       headers: { ...TUNNEL_HEADERS, 'Accept-Language': getPortalLanguage(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     });
-    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    if (!res.ok) throw new Error('Export failed');
 
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -4472,6 +5059,30 @@ export const monetizationApi = {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
+};
+
+/**
+ * Admin control over one provider's plan: see what they are on and what they
+ * will pay, move them to another package or billing model, and give them
+ * discounts and offers.
+ */
+export const providerBillingApi = {
+  /** The provider's plan, effective price/rate, schedule, offers, history and the packages they can be moved to. */
+  get: (providerId: string) =>
+    get<Ok<ProviderBillingSnapshot>>(`/monetization/admin/providers/${providerId}/billing`),
+  /** Move the provider to another package / billing model, now or at the end of their period. */
+  changePlan: (providerId: string, data: ChangeProviderPlanInput) =>
+    post<Ok<{ applied: boolean; effectiveAt: string; billing: ProviderBillingSnapshot }>>(`/monetization/admin/providers/${providerId}/plan`, data),
+  /** Drop a plan change that was queued for the end of the period. */
+  cancelScheduledChange: (providerId: string) =>
+    post<Ok<{ billing: ProviderBillingSnapshot }>>(`/monetization/admin/providers/${providerId}/plan/cancel-scheduled`),
+  listOffers: (params?: { providerId?: string; status?: OfferStatus | 'all'; appliesTo?: OfferTarget; providerType?: ProviderTypeKey }) =>
+    get<Ok<{ offers: AdminOfferData[] }>>('/monetization/admin/offers', params),
+  /** One offer per provider in `providerIds`. A provider's previous live offer on the same bill is superseded. */
+  createOffers: (data: CreateOfferInput) =>
+    post<Ok<{ offers: AdminOfferData[] }>>('/monetization/admin/offers', data),
+  revokeOffer: (id: string, reason?: string) =>
+    patch<Ok<{ offer: AdminOfferData }>>(`/monetization/admin/offers/${id}/revoke`, { reason }),
 };
 
 // ---------------------------------------------------------------------------
@@ -4510,6 +5121,8 @@ export interface AddOnTypeData {
   description?: string;
   descriptionAr?: string;
   isActive: boolean;
+  /** Maintenance only: the category this add-on is sold to. Absent/null = every category. */
+  serviceCategory?: string | null;
 }
 
 export interface ProviderAddOnData {
@@ -4548,6 +5161,8 @@ export interface PlanSummary {
   durationMonths?: number
   label: string
   currency: string
+  /** The plan's intro steps and regular price, when the server sends them. */
+  schedule?: PricingStepView[]
 }
 
 export interface PlanInviteData {
@@ -4655,6 +5270,35 @@ export interface GatewayCheckoutData {
   currency: string
   tamaraUnavailable?: string | null
 }
+
+/** The plan a subscription checkout was opened (or activated) for. */
+export interface SubscriptionCheckoutPackage {
+  id: string;
+  name: string;
+  /** What this checkout charges — the intro step and any offer already applied. */
+  price: number;
+  durationMonths: number;
+  /** The package's catalogue price, when it differs from `price`. */
+  regularPrice?: number;
+  /** How `price` was reached. */
+  quote?: SubscriptionQuoteData;
+}
+
+/**
+ * What a subscription checkout answers with. A plan priced at 0 comes back as
+ * `mode: 'free'`: the server has already activated it, so there is no checkout
+ * id and nothing to open — check for it before reading `checkoutId`.
+ */
+export type SubscriptionCheckoutData =
+  | (GatewayCheckoutData & { package: SubscriptionCheckoutPackage })
+  | {
+      mode: 'free'
+      activated: true
+      amount: 0
+      currency: string
+      subscriptionExpiry: string
+      package: SubscriptionCheckoutPackage
+    }
 
 export interface BillingSettingsData {
   allowImmediateModelSwitch: boolean;

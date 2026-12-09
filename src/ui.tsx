@@ -572,7 +572,7 @@ export function Modal({ open, onClose, title, children, wide }: { open: boolean;
             className={`card max-h-[88vh] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} overflow-y-auto`} onClick={e => e.stopPropagation()}>
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white/90 px-6 py-4 backdrop-blur rounded-t-2xl">
               <h3 className="font-display text-lg font-bold text-deep-900">{typeof title === 'string' ? translatePortalText(title) : title}</h3>
-              <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-deep-900"><X size={18} /></button>
+              <button onClick={onClose} aria-label={translatePortalText('Close')} className="grid h-8 w-8 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-deep-900"><X size={18} /></button>
             </div>
             <div className="p-6">{children}</div>
           </motion.div>
@@ -610,9 +610,10 @@ export function Section({ title, sub, children, actions, className = '' }: { tit
 export function EmptyState({ icon, text }: { icon: string; text: string }) {
   return <div className="flex flex-col items-center gap-2 py-10 text-slate-400"><span className="text-4xl">{icon}</span><p className="text-sm font-medium">{translatePortalText(text)}</p></div>
 }
-export function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
+/** `label` names the switch for screen readers; without it every switch reads as an unnamed button. */
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
-    <button onClick={() => onChange(!on)} aria-pressed={on}
+    <button type="button" onClick={() => onChange(!on)} aria-pressed={on} aria-label={label}
       className={`relative h-6 w-11 rounded-full transition-colors duration-300 ${on ? 'bg-gradient-to-r from-ocean-600 to-ocean-400' : 'bg-slate-200'}`}>
       <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all duration-300 ${on ? 'start-[22px]' : 'start-0.5'}`} />
     </button>

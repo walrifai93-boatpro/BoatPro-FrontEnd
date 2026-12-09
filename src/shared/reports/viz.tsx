@@ -130,7 +130,7 @@ export function ChartTable({ data }: { data: ChartTableData }) {
           {data.rows.map((row, ri) => (
             <tr key={ri} className="border-t border-slate-100">
               {row.map((cell, ci) => (
-                <td key={ci} className={`px-3 py-2 ${ci === 0 ? 'text-start font-semibold text-deep-800' : 'text-end tabular-nums text-deep-900'}`}>{cell}</td>
+                <td key={ci} className={`px-3 py-2 ${ci === 0 ? 'text-start font-semibold text-deep-800' : 'text-end tabular-nums text-deep-900'}`}>{typeof cell === 'number' && Number.isFinite(cell) ? formatPortalNumber(cell) : cell}</td>
               ))}
             </tr>
           ))}

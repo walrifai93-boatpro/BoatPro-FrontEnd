@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { CalendarDays, Check, X, Eye, Lock, Bell, CreditCard, CheckCircle2 } from 'lucide-react'
+import { CalendarDays, CalendarClock, Check, X, Eye, Lock, Bell, CreditCard, CheckCircle2, Banknote } from 'lucide-react'
 import {
-  money, toBooking, BOOKING_ACTION, METHOD_LABELS, METHOD_VALUE,
+  money, toBooking, BOOKING_ACTION,
   type BookingStatus, type FuelBooking,
 } from '../fuelData'
 import { fuelApi } from '../fuelApi'
@@ -23,15 +23,38 @@ const TAB_STATUS: Record<string, string | undefined> = {
   Cancelled: 'cancelled',
 }
 
-/** Turns the two free-text reschedule fields back into an ISO instant. */
+/**
+ * A fuel-dock date and time, entered with date/time pickers, as an ISO instant.
+ *
+ * Read as the STATION's clock (Saudi time, UTC+3) whatever the browser's zone —
+ * the same rule the provider app uses — so "30 Oct 12:00" is noon at the dock.
+ * The fields used to be free text ("Jul 22", "14:00") parsed in the browser's
+ * zone. Older free-text values still parse, as before.
+ */
+const VENUE_OFFSET_MS = 180 * 60_000
 function toIso(date: string, time: string, fallback?: string): string | undefined {
   const base = date.trim()
   if (!base) return fallback
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(base)
+  if (iso) {
+    const [hh, mm] = (time.trim() || '00:00').split(':').map(n => parseInt(n, 10))
+    const wall = Date.UTC(+iso[1], +iso[2] - 1, +iso[3], Number.isFinite(hh) ? hh : 0, Number.isFinite(mm) ? mm : 0)
+    return new Date(wall - VENUE_OFFSET_MS).toISOString()
+  }
   const parsed = new Date(`${base} ${time.trim() || '00:00'}`)
   if (!Number.isNaN(parsed.getTime())) return parsed.toISOString()
   // "Jul 22" with no year — assume the current one.
   const withYear = new Date(`${base} ${new Date().getFullYear()} ${time.trim() || '00:00'}`)
   return Number.isNaN(withYear.getTime()) ? fallback : withYear.toISOString()
+}
+
+/** An instant as the date and time inputs show it, in Saudi time. */
+function venueParts(isoInstant?: string): { date: string; time: string } {
+  if (!isoInstant) return { date: '', time: '' }
+  const t = Date.parse(isoInstant)
+  if (Number.isNaN(t)) return { date: '', time: '' }
+  const v = new Date(t + VENUE_OFFSET_MS).toISOString()
+  return { date: v.slice(0, 10), time: v.slice(11, 16) }
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -52,7 +75,7 @@ export function FuelBookings() {
   const isUnapproved = !isAllStations && isStationUnapproved(currentStation)
 
   const [orderForm, setOrderForm] = useState({
-    customer: '', email: '', boat: '', fuel: '', qty: '', method: 'Dockside' as (typeof METHOD_LABELS)[number],
+    customer: '', email: '', boat: '', fuel: '', qty: '',
     location: '', date: '', time: '', emergency: false,
   })
 
@@ -80,10 +103,12 @@ export function FuelBookings() {
     }
   }
 
+  /** Opened from a request's "Propose time" / "Change time" button. */
   const openDetails = (b: FuelBooking) => {
     setSel(b)
-    setEditDate(b.date === '—' ? '' : b.date)
-    setEditTime(b.time === '—' ? '' : b.time)
+    setEditDate(venueParts(b.scheduledAt).date)
+    setEditTime(venueParts(b.scheduledAt).time)
+    setEditReason('')
   }
 
   /**
@@ -159,13 +184,13 @@ export function FuelBookings() {
         customerName: orderForm.customer.trim(),
         customerEmail: orderForm.email.trim() || undefined,
         boatName: orderForm.boat.trim(),
-        method: METHOD_VALUE[orderForm.method],
+        // Every order is filled here at the fuel dock — there is no delivery to choose.
         emergency: orderForm.emergency,
         location: orderForm.location.trim() || undefined,
         scheduledAt: toIso(orderForm.date, orderForm.time),
       })
       setNewOrder(false)
-      setOrderForm({ customer: '', email: '', boat: '', fuel: '', qty: '', method: 'Dockside', location: '', date: '', time: '', emergency: false })
+      setOrderForm({ customer: '', email: '', boat: '', fuel: '', qty: '', location: '', date: '', time: '', emergency: false })
       await res.reload()
       void refresh()
       toast(translatePortalText(`Order ${data.booking.bookingNo ?? ''} created`.trim()))
@@ -238,8 +263,12 @@ export function FuelBookings() {
                     <span className="font-bold text-slate-500">🗓️ {b.date} · {b.time}</span>
                     <span className="flex gap-1.5"><FBadge>{b.priority}</FBadge><FBadge dot={b.status === 'In progress'}>{b.status}</FBadge></span>
                   </div>
+                  {b.rescheduleProposal?.status === 'pending' && (
+                    <p className="mt-1.5 text-[11px] font-bold text-amber-600">{translatePortalText("⏳ New time proposed — waiting on the owner")}</p>
+                  )}
                   <div className="mt-3.5 flex gap-2">
                     <button className="btn-fuel flex-1 !justify-center !py-2 text-xs" disabled={busy} onClick={() => act(b, 'Accepted', `${b.ref} accepted — customer notified`)}>{translatePortalText("Accept")}</button>
+                    <button className="btn-ghost flex-1 !justify-center !py-2 text-xs" disabled={busy} onClick={() => openDetails(b)}><CalendarClock size={13} /> {b.customerId ? translatePortalText("Propose time") : translatePortalText("Change time")}</button>
                     <button className="btn-ghost flex-1 !justify-center !py-2 text-xs !text-rose-500 hover:!bg-rose-50 hover:!border-rose-200" disabled={busy} onClick={() => act(b, 'Cancelled', `${b.ref} rejected`)}>{translatePortalText("Reject")}</button>
                   </div>
                 </motion.div>
@@ -250,8 +279,8 @@ export function FuelBookings() {
       ) : (
         <div className="card overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
-            <div className="min-w-[980px]">
-              <div className="grid grid-cols-[240px_220px_130px_130px_180px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="min-w-[1080px]">
+              <div className="grid grid-cols-[240px_220px_130px_130px_280px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 <span>{translatePortalText("Boat / customer")}</span><span>{translatePortalText("Order")}</span><span>{translatePortalText("Date")}</span><span>{translatePortalText("Amount")}</span><span className="text-right">{translatePortalText("Actions")}</span>
               </div>
               <AnimatePresence mode="popLayout">
@@ -259,7 +288,7 @@ export function FuelBookings() {
                   const f = fuelByKey(b.fuel)
                   return (
                     <motion.div layout key={b.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ delay: i * 0.03 }}
-                      className={`grid grid-cols-[240px_220px_130px_130px_180px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0 ${b.emergency && b.status === 'New' ? 'bg-rose-50/40' : ''}`}>
+                      className={`grid grid-cols-[240px_220px_130px_130px_280px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0 ${b.emergency && b.status === 'New' ? 'bg-rose-50/40' : ''}`}>
                       <div className="flex items-center gap-3 min-w-0">
                         <img src={b.avatar} className="h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-amber-100" />
                         <div className="min-w-0">
@@ -268,10 +297,16 @@ export function FuelBookings() {
                         </div>
                       </div>
                       <div className="min-w-0 text-xs"><p className="flex items-center gap-1.5 truncate font-semibold text-deep-800"><span>{f.icon}</span>{b.qty.toLocaleString(portalLocale())} {f.unit} · {f.name}</p><p className="truncate text-[11px] text-slate-400">{translatePortalText(b.method)} · {b.location}</p></div>
-                      <div className="text-xs text-slate-500 whitespace-nowrap">{b.date}<p className="text-[11px] text-slate-400">{b.time}</p></div>
+                      <div className="text-xs text-slate-500 whitespace-nowrap">{b.date}<p className="text-[11px] text-slate-400">{b.time}</p>
+                        {b.rescheduleProposal?.status === 'pending' && <p className="text-[10px] font-bold text-amber-600">{translatePortalText("⏳ New time proposed")}</p>}
+                      </div>
                       <div className="font-display text-[13px] font-extrabold whitespace-nowrap" style={{ color: f.color }}>{money(b.amount)}</div>
                       <div className="flex justify-end gap-1.5 whitespace-nowrap">
                         <button className="btn-fuel px-3 py-1.5 text-[11px]" disabled={busy} onClick={() => act(b, 'Accepted', `Order ${b.ref} accepted`)}>{translatePortalText("Accept")}</button>
+                        {/* A request the dock can't take at the asked time is
+                            countered, not rejected: for an app customer this
+                            proposes a new time they accept or decline. */}
+                        <button className="btn-ghost px-3 py-1.5 text-[11px]" disabled={busy} onClick={() => openDetails(b)}><CalendarClock size={12} /> {b.customerId ? translatePortalText("Propose time") : translatePortalText("Change time")}</button>
                         <button className="btn-ghost px-3 py-1.5 text-[11px] !text-rose-500 hover:!bg-rose-50" disabled={busy} onClick={() => act(b, 'Cancelled', `${b.ref} rejected`)}>{translatePortalText("Reject")}</button>
                       </div>
                     </motion.div>
@@ -299,7 +334,7 @@ export function FuelBookings() {
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
               <Metric icon={fuelByKey(sel.fuel).icon} label={translatePortalText("Fuel")} value={fuelByKey(sel.fuel).name.split(' ')[0]} />
               <Metric icon="🔢" label={translatePortalText("Quantity")} value={`${sel.qty.toLocaleString(portalLocale())} ${fuelByKey(sel.fuel).unit}`} />
-              <Metric icon="🚚" label={translatePortalText("Method")} value={translatePortalText(sel.method)} />
+              <Metric icon="⚓" label={translatePortalText("Where")} value={translatePortalText(sel.method)} />
               <Metric icon="💵" label={translatePortalText("Amount")} value={money(sel.amount)} />
             </div>
             {sel.notes && <div className="rounded-xl border border-amber-100 bg-amber-50 p-3 text-xs font-semibold text-amber-700">📝 {sel.notes}</div>}
@@ -324,8 +359,8 @@ export function FuelBookings() {
               </div>
             )}
             <div className="grid grid-cols-2 gap-3">
-              <div><label className="label">{sel.customerId ? translatePortalText("Propose date") : translatePortalText("Reschedule date")}</label><input className="input" value={editDate} onChange={e => setEditDate(e.target.value)} /></div>
-              <div><label className="label">{translatePortalText("Time slot")}</label><input className="input" value={editTime} onChange={e => setEditTime(e.target.value)} /></div>
+              <div><label className="label">{sel.customerId ? translatePortalText("Propose date") : translatePortalText("Reschedule date")}</label><input className="input" type="date" value={editDate} onChange={e => setEditDate(e.target.value)} /></div>
+              <div><label className="label">{translatePortalText("Time slot")}</label><input className="input" type="time" value={editTime} onChange={e => setEditTime(e.target.value)} /></div>
             </div>
             {/* Only where there is somebody to ask. A walk-in has no account,
                 so the change is a direct correction and a reason would be
@@ -339,7 +374,7 @@ export function FuelBookings() {
                   maxLength={500}
                   value={editReason}
                   onChange={e => setEditReason(e.target.value)}
-                  placeholder={translatePortalText("e.g. the barge is in dry dock that morning")}
+                  placeholder={translatePortalText("e.g. the fuel dock is closed for maintenance that morning")}
                 />
                 <p className="mt-1 text-[11px] text-slate-400">{translatePortalText("The booking keeps its current time until the owner accepts.")}</p>
               </div>
@@ -347,11 +382,15 @@ export function FuelBookings() {
             <div className="flex gap-2">
               {/* Copy states which of the two this actually is. "Save changes"
                   on a proposal would claim an authority the station no longer has. */}
-              <button className="btn-fuel flex-1 !justify-center" disabled={busy} onClick={saveChanges}>
+              <button className="btn-fuel flex-1 !justify-center" disabled={busy || !editDate.trim()} onClick={saveChanges}>
                 {sel.customerId ? translatePortalText("Ask the owner to move it") : translatePortalText("Save changes")}
               </button>
-              {sel.status !== 'Completed' && sel.status !== 'Cancelled' &&
-                <button className="btn-ghost !text-rose-500 hover:!bg-rose-50 hover:!border-rose-200" disabled={busy} onClick={() => act(sel, 'Cancelled', `${sel.ref} cancelled — refund issued`)}>{translatePortalText("Cancel booking")}</button>}
+              {/* Everything on this desk is still a request, so the way out is
+                  rejecting it — same action as the Reject button on the row. */}
+              {sel.status === 'New'
+                ? <button className="btn-ghost !text-rose-500 hover:!bg-rose-50 hover:!border-rose-200" disabled={busy} onClick={() => act(sel, 'Cancelled', `${sel.ref} rejected`)}>{translatePortalText("Reject")}</button>
+                : sel.status !== 'Completed' && sel.status !== 'Cancelled' &&
+                  <button className="btn-ghost !text-rose-500 hover:!bg-rose-50 hover:!border-rose-200" disabled={busy} onClick={() => act(sel, 'Cancelled', `${sel.ref} cancelled — refund issued`)}>{translatePortalText("Cancel booking")}</button>}
             </div>
           </div>
         )}
@@ -376,20 +415,17 @@ export function FuelBookings() {
               </select></div>
             <div><label className="label">{translatePortalText("Quantity")}</label>
               <input className="input" type="number" placeholder="200" value={orderForm.qty} onChange={e => setOrderForm(s => ({ ...s, qty: e.target.value }))} /></div>
-            <div><label className="label">{translatePortalText("Method")}</label>
-              <select className="input" value={orderForm.method} onChange={e => setOrderForm(s => ({ ...s, method: e.target.value as typeof orderForm.method }))}>
-                {METHOD_LABELS.map(m => <option key={m} value={m}>{translatePortalText(m)}</option>)}
-              </select></div>
-            <div><label className="label">{translatePortalText("Location")}</label>
-              <input className="input" placeholder={'Azure Bay · Fuel Dock 1'} value={orderForm.location} onChange={e => setOrderForm(s => ({ ...s, location: e.target.value }))} /></div>
+            <div><label className="label">{translatePortalText("Fuel dock / pump")}</label>
+              <input className="input" placeholder={translatePortalText("Fuel Dock 1")} value={orderForm.location} onChange={e => setOrderForm(s => ({ ...s, location: e.target.value }))} /></div>
             <div><label className="label">{translatePortalText("Date")}</label>
-              <input className="input" placeholder={translatePortalText("Jul 22")} value={orderForm.date} onChange={e => setOrderForm(s => ({ ...s, date: e.target.value }))} /></div>
+              <input className="input" type="date" value={orderForm.date} onChange={e => setOrderForm(s => ({ ...s, date: e.target.value }))} /></div>
             <div><label className="label">{translatePortalText("Time")}</label>
-              <input className="input" placeholder="14:00" value={orderForm.time} onChange={e => setOrderForm(s => ({ ...s, time: e.target.value }))} /></div>
+              <input className="input" type="time" value={orderForm.time} onChange={e => setOrderForm(s => ({ ...s, time: e.target.value }))} /></div>
             <label className="flex items-center gap-2 self-end pb-2 text-xs font-bold text-rose-600">
               <input type="checkbox" checked={orderForm.emergency} onChange={e => setOrderForm(s => ({ ...s, emergency: e.target.checked }))} />{translatePortalText("🚨 Emergency request")}</label>
           </div>
           <div className="rounded-xl bg-sand p-3 text-xs text-slate-500">{translatePortalText("Estimated amount: ")}<b className="text-deep-900">{money(quoted)}</b>
+            <p className="mt-1">{translatePortalText("The boat comes alongside your fuel dock — fuel is not delivered to berths.")}</p>
           </div>
           <LoadingButton loading={busy} className="btn-fuel w-full !justify-center !py-2.5" onClick={submitNewOrder}>{translatePortalText("Create order")}</LoadingButton>
         </div>
@@ -449,6 +485,9 @@ export function FuelDeliveries() {
   const [rescheduleDate, setRescheduleDate] = useState('')
   const [rescheduleTime, setRescheduleTime] = useState('')
   const [busy, setBusy] = useState(false)
+  // Paid at the dock: an unpaid order the station completes after taking the money itself.
+  const [dockPay, setDockPay] = useState<FuelBooking | null>(null)
+  const [dockMethod, setDockMethod] = useState<'cash' | 'bank_transfer'>('cash')
 
   const res = useFuelResource(
     () => fuelApi.bookings({ status: TAB_STATUS[tab], search: q || undefined, stationId: isAllStations ? undefined : currentStationId ?? undefined, limit: 100 }).then(r => r.data),
@@ -464,16 +503,16 @@ export function FuelDeliveries() {
 
   const openDetails = (b: FuelBooking) => {
     setSel(b)
-    setRescheduleDate(b.date === '—' ? '' : b.date)
-    setRescheduleTime(b.time === '—' ? '' : b.time)
+    setRescheduleDate(venueParts(b.scheduledAt).date)
+    setRescheduleTime(venueParts(b.scheduledAt).time)
   }
 
-  const act = async (b: FuelBooking, status: string, msg: string) => {
+  const act = async (b: FuelBooking, status: string, msg: string, extra?: { method?: string }) => {
     const action = BOOKING_ACTION[status]
     if (!action) return
     setBusy(true)
     try {
-      await fuelApi.bookingAction(b.id, action)
+      await fuelApi.bookingAction(b.id, action, extra)
       setSel(null)
       await res.reload()
       void refresh()
@@ -568,11 +607,11 @@ export function FuelDeliveries() {
                         {b.status === 'In progress' && (
                           <button
                             className={`btn-fuel !py-1.5 !px-2.5 !text-[11px] ${!b.paid ? '!bg-amber-600 hover:!bg-amber-700' : '!bg-emerald-600 hover:!bg-emerald-700'}`}
-                            disabled={busy || (!b.paid && b.amount > 0)}
-                            title={translatePortalText(!b.paid && b.amount > 0 ? 'Customer payment required via HyperPay before delivery completion' : undefined)}
-                            onClick={() => act(b, 'Completed', `Order ${b.ref} completed`)}
+                            disabled={busy}
+                            title={translatePortalText(!b.paid && b.amount > 0 ? 'Not paid in the app — take the payment at the dock, then complete' : undefined)}
+                            onClick={() => (!b.paid && b.amount > 0 ? (setDockMethod('cash'), setDockPay(b)) : act(b, 'Completed', `Order ${b.ref} completed`))}
                           >
-                            {!b.paid && b.amount > 0 ? <span className="flex items-center gap-1"><Lock size={11} />{translatePortalText(" Complete")}</span> : translatePortalText("Complete")}
+                            {!b.paid && b.amount > 0 ? <span className="flex items-center gap-1"><Banknote size={11} />{translatePortalText(" Paid at dock")}</span> : translatePortalText("Complete")}
                           </button>
                         )}
                         <button className="btn-ghost !py-1.5 !px-2.5 !text-[11px]" onClick={() => openDetails(b)}><Eye size={12} />{translatePortalText(" View")}</button>
@@ -602,7 +641,7 @@ export function FuelDeliveries() {
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
               <Metric icon={fuelByKey(sel.fuel).icon} label={translatePortalText("Fuel")} value={fuelByKey(sel.fuel).name.split(' ')[0]} />
               <Metric icon="🔢" label={translatePortalText("Quantity")} value={`${sel.qty.toLocaleString(portalLocale())} ${fuelByKey(sel.fuel).unit}`} />
-              <Metric icon="🚚" label={translatePortalText("Method")} value={translatePortalText(sel.method)} />
+              <Metric icon="⚓" label={translatePortalText("Where")} value={translatePortalText(sel.method)} />
               <Metric icon="💵" label={translatePortalText("Amount")} value={money(sel.amount)} />
             </div>
 
@@ -628,21 +667,21 @@ export function FuelDeliveries() {
                   >
                     <Bell size={12} />{translatePortalText(" Send Payment Reminder")}</button>
                 </div>
-                <p className="mt-1 text-[11px] text-amber-700 font-medium">{translatePortalText("Delivery completion is locked until the customer pays ")}{money(sel.amount)}{translatePortalText(" via HyperPay in the app.")}</p>
+                <p className="mt-1 text-[11px] text-amber-700 font-medium">{translatePortalText("Completing the fill is locked until the customer pays ")}{money(sel.amount)}{translatePortalText(" via HyperPay in the app.")}</p>
               </div>
             )}
 
             {sel.paid && sel.amount > 0 && (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-bold text-emerald-800">
                 <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                <span>{translatePortalText("Payment settled via HyperPay (")}{money(sel.amount)}{translatePortalText(") · Fuel delivery is authorized for completion")}</span>
+                <span>{translatePortalText("Payment settled via HyperPay (")}{money(sel.amount)}{translatePortalText(") · The fill can be completed")}</span>
               </div>
             )}
 
             {sel.notes && <div className="rounded-xl border border-amber-100 bg-amber-50 p-3 text-xs font-semibold text-amber-700">📝 {sel.notes}</div>}
             <div className="grid grid-cols-2 gap-3">
-              <div><label className="label">{translatePortalText("Reschedule date")}</label><input className="input" value={rescheduleDate} onChange={e => setRescheduleDate(e.target.value)} /></div>
-              <div><label className="label">{translatePortalText("Time slot")}</label><input className="input" value={rescheduleTime} onChange={e => setRescheduleTime(e.target.value)} /></div>
+              <div><label className="label">{translatePortalText("Reschedule date")}</label><input className="input" type="date" value={rescheduleDate} onChange={e => setRescheduleDate(e.target.value)} /></div>
+              <div><label className="label">{translatePortalText("Time slot")}</label><input className="input" type="time" value={rescheduleTime} onChange={e => setRescheduleTime(e.target.value)} /></div>
             </div>
             <div className="flex gap-2">
               {sel.status === 'Accepted' && <button className="btn-fuel flex-1 !justify-center" disabled={busy} onClick={() => act(sel, 'Scheduled', `Order ${sel.ref} scheduled`)}>{translatePortalText("Schedule")}</button>}
@@ -650,20 +689,54 @@ export function FuelDeliveries() {
               {sel.status === 'In progress' && (
                 <button
                   className={`btn-fuel flex-1 !justify-center ${!sel.paid && sel.amount > 0 ? '!bg-amber-600 hover:!bg-amber-700' : '!bg-emerald-600 hover:!bg-emerald-700'}`}
-                  disabled={busy || (!sel.paid && sel.amount > 0)}
-                  title={translatePortalText(!sel.paid && sel.amount > 0 ? 'Customer payment required via HyperPay before delivery' : undefined)}
-                  onClick={() => act(sel, 'Completed', `Order ${sel.ref} completed`)}
+                  disabled={busy}
+                  title={translatePortalText(!sel.paid && sel.amount > 0 ? 'Not paid in the app — take the payment at the dock, then complete' : undefined)}
+                  onClick={() => (!sel.paid && sel.amount > 0 ? (setDockMethod('cash'), setDockPay(sel)) : act(sel, 'Completed', `Order ${sel.ref} completed`))}
                 >
                   {!sel.paid && sel.amount > 0 ? (
-                    <span className="flex items-center gap-1.5"><Lock size={13} />{translatePortalText(" Complete Delivery (Payment Required)")}</span>
+                    <span className="flex items-center gap-1.5"><Banknote size={13} />{translatePortalText(" Paid at the dock — complete fill")}</span>
                   ) : (
-                    translatePortalText('Complete Delivery')
+                    translatePortalText('Complete fill')
                   )}
                 </button>
               )}
               <button className="btn-ghost flex-1 !justify-center" disabled={busy} onClick={() => saveChanges(sel)}>{translatePortalText("Save changes")}</button>
               {sel.status !== 'Completed' && sel.status !== 'Cancelled' &&
                 <button className="btn-ghost !text-rose-500 hover:!bg-rose-50 hover:!border-rose-200" disabled={busy} onClick={() => cancelBooking(sel)}>{translatePortalText("Cancel booking")}</button>}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Paid at the dock: the boat owner did not pay in the app (or is a walk-in
+          with no app account), so the station takes the money and completes the
+          fill. Booked as collected by the station — its commission on it goes to
+          the commission balance, and the payout run does not pay it out again. */}
+      <Modal open={!!dockPay} onClose={() => setDockPay(null)} title={translatePortalText(`💵 Paid at the dock — ${dockPay?.ref ?? ''}`)}>
+        {dockPay && (
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">
+              {translatePortalText('Take the payment from the boat owner, then complete the fill.')}{' '}
+              <b className="text-deep-900">{money(dockPay.amount)}</b>
+              {dockPay.customer ? <> · <bdi dir="auto">{dockPay.customer}</bdi></> : null}
+            </p>
+            <div>
+              <label className="label">{translatePortalText('Paid by')}</label>
+              <select className="input" value={dockMethod} onChange={e => setDockMethod(e.target.value as 'cash' | 'bank_transfer')}>
+                <option value="cash">{translatePortalText('Cash')}</option>
+                <option value="bank_transfer">{translatePortalText('Bank transfer to the station')}</option>
+              </select>
+            </div>
+            <p className="text-xs text-slate-400">
+              {translatePortalText('BoatPro records it as collected by your station. Its commission is added to your commission balance, and the invoice is issued to the boat owner.')}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button className="btn-ghost" onClick={() => setDockPay(null)}>{translatePortalText('Cancel')}</button>
+              <LoadingButton loading={busy} className="btn-fuel" onClick={async () => {
+                const b = dockPay
+                await act(b, 'Completed', `Order ${b.ref} completed — paid at the dock`, { method: dockMethod })
+                setDockPay(null)
+              }}>{translatePortalText('Received — complete fill')}</LoadingButton>
             </div>
           </div>
         )}

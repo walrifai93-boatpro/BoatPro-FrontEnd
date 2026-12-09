@@ -10,7 +10,7 @@ import { maintenancePortalApi, maintenanceShopApi, monetizationApi, type ApiMain
 import { useAuth } from '../../auth'
 import { PackagePlanCard, type ProviderDashboardData } from '../../shared/packageLimit'
 import VendorLogoBadge from '../../components/VendorLogoBadge'
-import { formatPortalDate, formatPortalNumber, formatPortalPercent, formatPortalTime, localizedField, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
+import { formatPortalDate, formatPortalNumber, formatPortalPercent, formatPortalTime, isPortalArabic, localizedField, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
 
 const ChartTip = ({ active, payload, label }: any) => {
   if (!active || !payload?.length) return null
@@ -25,6 +25,13 @@ const ChartTip = ({ active, payload, label }: any) => {
       ))}
     </div>
   )
+}
+
+
+/** By the hour, like the marina dashboard: this said "Good morning" all day. */
+const greetingNow = () => {
+  const h = new Date().getHours()
+  return translatePortalText(h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening')
 }
 
 export default function MaintDashboard() {
@@ -80,7 +87,7 @@ export default function MaintDashboard() {
         <div className="relative z-10 flex flex-wrap items-end justify-between gap-6 p-7 md:p-10">
           <div>
             <p className="text-xs font-extrabold uppercase tracking-[0.25em] text-violet-300">{formatPortalDate(new Date(), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} {translatePortalText("· Maintenance service dashboard")}</p>
-            <h1 className="mt-2 font-display text-3xl md:text-4xl font-extrabold">{translatePortalText("Good morning,")} {user?.name || translatePortalText("there")} 🔧</h1>
+            <h1 className="mt-2 font-display text-3xl md:text-4xl font-extrabold">{greetingNow()}, {(isPortalArabic() && (user?.business as { businessNameAr?: string } | undefined)?.businessNameAr?.trim()) || user?.name || translatePortalText("there")} 🔧</h1>
             <p className="mt-2 max-w-xl text-sm text-white/70">
               {translatePortalTemplate('New requests: {{requests}} · Jobs in progress: {{inProgress}} · Open work orders: {{openOrders}}', {
                 requests: pending.length,
@@ -141,7 +148,7 @@ export default function MaintDashboard() {
       */}
         <StatCard i={1} label="Active jobs" value={active.length} icon={<Wrench size={18} />} tone="violet" to="/maint/workorders" />
         <StatCard i={2} label="Pending requests" value={pending.length} icon={<Hourglass size={18} />} tone="amber" to="/maint/requests" />
-        <StatCard i={3} label="Scheduled" value={scheduled.length} icon={<CalendarClock size={18} />} tone="ocean" to="/maint/schedule" />
+        <StatCard i={3} label="Scheduled" value={scheduled.length} icon={<CalendarClock size={18} />} tone="ocean" to="/maint/calendar" />
         <StatCard i={4} label="In progress" value={inProgress.length} icon={<Loader size={18} />} tone="navy" to="/maint/workorders" />
         <StatCard i={5} label="Waiting parts" value={waitingParts.length} icon={<PackageX size={18} />} tone="rose" to="/maint/parts" />
         <StatCard i={6} label="Completed" value={completed} icon={<CheckCircle2 size={18} />} tone="green" spark={[completed]} to="/maint/history" />
@@ -200,7 +207,7 @@ export default function MaintDashboard() {
       {/* ── Today's schedule + technicians ── */}
       <div className="grid gap-5 lg:grid-cols-3">
         <Section title={translatePortalText("Today's schedule")} sub={translatePortalText("Workshop, dockside & mobile jobs")} className="lg:col-span-2"
-          actions={<Link to="/maint/schedule" className="btn-ghost !py-1.5 !px-3 text-xs">{translatePortalText("Full calendar")}</Link>}>
+          actions={<Link to="/maint/calendar" className="btn-ghost !py-1.5 !px-3 text-xs">{translatePortalText("Full calendar")}</Link>}>
           <div className="space-y-2.5">
             {todaySchedule.map((order, i) => {
               const c = catByKey(order.category)

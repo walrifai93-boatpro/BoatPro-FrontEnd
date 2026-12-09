@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check:maintenance-i18n": "node scripts/check-maintenance-i18n.mjs",
-    "screenshots": "node scripts/capture-pages.mjs"
+    "screenshots": "node scripts/capture-pages.mjs",
+    "build:staging": "vite build --mode staging"
   },
   "dependencies": {
     "@types/leaflet": "^1.9.21",

@@ -183,7 +183,7 @@ export function MessageContent({ m, mine }: { m: ApiMessage; mine: boolean }) {
               <span className={`block text-[9.5px] ${muted}`}>
                 {[
                   m.report.from && m.report.to
-                    ? `${formatPortalDate(m.report.from)} → ${formatPortalDate(m.report.to)}`
+                    ? `${formatPortalDate(m.report.from)} ${isPortalArabic() ? '←' : '→'} ${formatPortalDate(m.report.to)}`
                     : null,
                   typeof m.report.rowCount === 'number'
                     ? `${formatPortalNumber(m.report.rowCount)} ${translatePortalText('Rows')}`

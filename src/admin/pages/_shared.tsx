@@ -1,7 +1,8 @@
 import React from 'react'
+import { businessNameOf } from '../../utils/localizedName'
 import { avatar } from '../../format'
-import { translatePortalText, formatPortalNumber  , formatPortalDate} from '../../i18n/runtime'
-import type { AIDocument, ApiAdminPayment, ApiKycDocument, ApiReview } from '../../api'
+import { translatePortalText, translatePortalTemplate, formatPortalNumber, formatPortalDate, isPortalArabic } from '../../i18n/runtime'
+import { fileUrl, type AIDocument, type ApiAdminPayment, type ApiApplicantDocChecklist, type ApiKycDocument, type ApiReview } from '../../api'
 import type { KycItem, Provider } from '../adminData'
 
 export function PageWrap({ children }: { children: React.ReactNode }) {
@@ -65,7 +66,7 @@ export function platformCut(p: ApiAdminPayment): { commission: number; cardFee: 
 /** The business a booking was made with; the account holder's name only when no business name was set. */
 export function paymentProviderLabel(p: ApiAdminPayment): string {
   const pr = p.provider
-  if (pr && typeof pr === 'object') return pr.business?.businessName || pr.name || '—'
+  if (pr && typeof pr === 'object') return businessNameOf(pr.business) || pr.name || '—'
   return '—'
 }
 
@@ -95,9 +96,28 @@ export const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Au
  * the account predates the question and was held to the certificate as before.
  */
 export function vatCertificateLabel(hasVatCertificate: boolean | undefined): string {
-  if (hasVatCertificate === true) return translatePortalText('Yes — required')
+  if (hasVatCertificate === true) return translatePortalText('Yes — certificate required')
   if (hasVatCertificate === false) return translatePortalText('No — not VAT-registered')
-  return translatePortalText('Not asked — required')
+  return translatePortalText('Not asked — certificate still required')
+}
+
+const VESSEL_AND_CREW_DOC_TYPES = ['captain_license', 'boat_registration', 'boat_license']
+
+/**
+ * A provider's registration documents, less vessel and crew papers when the
+ * provider is not a boat operator and the checklist does not ask for them.
+ *
+ * The server leaves those out itself; this keeps a fuel station's review free
+ * of boat registrations even when an older server still sends them.
+ */
+export function relevantRegistrationDocs<T extends { docType?: string }>(
+  docs: T[],
+  role: string | undefined,
+  checklist: ApiApplicantDocChecklist | null | undefined,
+): T[] {
+  if (!role || role === 'boat_provider') return docs
+  const onChecklist = new Set([...(checklist?.required ?? []), ...(checklist?.optional ?? [])].map((s) => s.docType))
+  return docs.filter((d) => !VESSEL_AND_CREW_DOC_TYPES.includes(d.docType ?? '') || onChecklist.has(d.docType ?? ''))
 }
 
 // Real DocumentVerification.docType values grouped into the same broad
@@ -111,8 +131,17 @@ const DOC_TYPE_KIND: Record<string, KycItem['kind']> = {
 const PROVIDER_TYPE_TO_KIND: Record<string, Provider['kind']> = {
   marina_provider: 'Marina', fuel_provider: 'Fuel', maintenance_provider: 'Maintenance', boat_provider: 'Boat',
 }
+/** A stored document type as people call it; anything unlisted is spelled out from its key. */
+const DOC_TYPE_LABELS: Record<string, string> = {
+  national_id: 'National ID', iqama: 'Iqama (residence permit)',
+  commercial_registration: 'Commercial registration', national_address: 'National address',
+  vat_certificate: 'VAT certificate', captain_license: 'Captain license',
+  boat_registration: 'Boat registration', boat_license: 'Boat license',
+}
 function docTypeLabel(docType: string): string {
-  return docType.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+  if (DOC_TYPE_LABELS[docType]) return DOC_TYPE_LABELS[docType]
+  const words = docType.replace(/_/g, ' ').trim().toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 /** Maps a real DocumentVerification record onto the KYC board's display shape. */
@@ -122,12 +151,12 @@ export function toKycItem(doc: ApiKycDocument): KycItem {
   return {
     id: doc._id,
     who: owner?.name || 'Unknown',
-    avatar: owner?.avatar || seededAvatar(doc._id),
+    avatar: fileUrl(owner?.avatar) || seededAvatar(doc._id),
     kind: DOC_TYPE_KIND[doc.docType] || 'Business',
     doc: docTypeLabel(doc.docType),
     submitted: formatPortalDate(new Date(doc.createdAt)),
     status: expiringSoon ? 'Expiring' : doc.status === 'approved' ? 'Approved' : doc.status === 'rejected' ? 'Rejected' : 'Pending',
-    note: doc.status === 'rejected' ? doc.rejectionReason : expiringSoon ? `Expires ${formatPortalDate(new Date(doc.expiresAt!))}` : undefined,
+    note: doc.status === 'rejected' ? doc.rejectionReason : expiringSoon ? translatePortalTemplate('Expires {{date}}', { date: formatPortalDate(new Date(doc.expiresAt!)) }) : undefined,
     providerKind: doc.providerType ? PROVIDER_TYPE_TO_KIND[doc.providerType] : undefined,
   }
 }
@@ -147,7 +176,7 @@ export function aiDocToKycItem(doc: AIDocument): KycItem {
   return {
     id,
     who: owner?.name || 'Unknown',
-    avatar: owner?.avatar || seededAvatar(id),
+    avatar: fileUrl(owner?.avatar) || seededAvatar(id),
     kind: DOC_TYPE_KIND[doc.docType] || 'Business',
     doc: doc.docType === 'unknown' ? 'Unrecognised document' : docTypeLabel(doc.docType),
     submitted: formatPortalDate(new Date(doc.createdAt)),
@@ -166,7 +195,9 @@ export function reviewTargetLabel(r: ApiReview): { icon: string; text: string } 
   if (r.targetType === 'marina') return { icon: '⚓', text: named(r.marina) || translatePortalText('a marina') }
   if (r.targetType === 'fuel_station') return { icon: '⛽', text: named(r.fuelStation) || translatePortalText('a fuel station') }
   if (r.targetType === 'maintenance_shop') {
-    const shop = r.maintenanceShop && typeof r.maintenanceShop === 'object' ? r.maintenanceShop.nameEn : null
+    const shop = r.maintenanceShop && typeof r.maintenanceShop === 'object'
+      ? ((isPortalArabic() && (r.maintenanceShop as { nameAr?: string }).nameAr?.trim()) || r.maintenanceShop.nameEn)
+      : null
     return { icon: '🔧', text: shop || translatePortalText('a workshop') }
   }
   if (r.targetType === 'captain') return { icon: '🧑‍✈️', text: named(r.captain) || translatePortalText('a captain') }

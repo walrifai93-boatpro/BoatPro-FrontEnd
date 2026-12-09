@@ -5,13 +5,15 @@ import { Anchor, Plus, Pencil, Trash2, Droplets, Zap, Wifi, Camera, AlertTriangl
 import { PageHeader, Badge, Modal, toast, SearchInput, ViewToggle, AsyncBlock, EmptyState } from '../ui'
 import { TablePagination, useTableFilters, type TableFiltersConfig } from '../shared/TableFilters'
 import { confirmAndRun } from '../async'
-import { useAsync, useMarina, berthLabel, fmtDate, formatMoney, humanize } from '../live'
+import { useAsync, useMarina, berthLabel, fmtDate, formatMoney, humanize, RESERVATION_LABELS } from '../live'
 import { useOps } from '../opsStore'
 import { marinaApi, portalApi, type ApiBerthMapEntry, type SlotCategory, type SlotStatus, type DockPlan } from '../api'
 import { useLimitAwareAction, usePackageUsage, UsageMeter } from '../shared/packageLimit'
 import BerthModal from '../components/BerthModal'
+import { useMarinaPermissions } from '../auth'
+import { StaffAccessNote } from '../components/StaffAccessNote'
 import DockModal from '../components/DockModal'
-import { canonicalField, formatPortalNumber, translatePortalText } from '../i18n/runtime'
+import { canonicalField, formatPortalNumber, meterUnit, translatePortalText, translatePortalTemplate } from '../i18n/runtime'
 
 
 // The five berth states, in the operator's language.
@@ -24,9 +26,40 @@ const STATUSES: { value: SlotStatus; label: string }[] = [
 ]
 const CATEGORIES: SlotCategory[] = ['standard', 'premium', 'superyacht', 'catamaran', 'day_dock']
 const POWER = ['16A', '32A', '63A', '3-phase 125A']
+/** Berth types as an operator says them; `humanize` printed "Day Dock" for a short-stay berth. */
+const CATEGORY_LABELS: Record<string, string> = {
+  standard: 'Standard', premium: 'Premium', superyacht: 'Superyacht', catamaran: 'Catamaran', day_dock: 'Day berth (short stays)',
+}
+const categoryLabel = (c?: string) => (c && CATEGORY_LABELS[c] ? translatePortalText(CATEGORY_LABELS[c]) : humanize(c))
 
 /** "A-01" — how the crew writes a berth. */
 const code = (b: ApiBerthMapEntry) => `${b.pontoon}-${String(b.number).padStart(2, '0')}`
+
+/**
+ * Who is on the berth, in words that match what is actually happening there.
+ *
+ * The berth map attaches whichever reservation holds the berth — a request the
+ * marina has not answered, a lease waiting on payment, a paid lease whose boat
+ * has not arrived — and every one of them used to read "⛵ <boat> docked". Only
+ * a boat the server reports as checked in and not since checked out is.
+ */
+function holdOf(b: ApiBerthMapEntry): { icon: string; boat: string; state: string } | null {
+  const r = b.reservation
+  if (!r) return null
+  if ((r as { isAlongside?: boolean }).isAlongside === true) return { icon: '⛵', boat: r.boatName, state: 'at the berth now' }
+  if (r.status === 'active') return { icon: '⚓', boat: r.boatName, state: 'booked — boat not arrived yet' }
+  return { icon: '⏳', boat: r.boatName, state: RESERVATION_LABELS[r.status] ?? humanize(r.status) }
+}
+
+/** "12.5 m" in the portal's numerals and unit — the bare "m" stayed Latin in Arabic. */
+const metres = (v?: number | null) => (v != null ? `${formatPortalNumber(v)} ${meterUnit()}` : '—')
+
+/**
+ * The two states bookings set. Choosing "Occupied" by hand on an empty berth
+ * printed a boat-shaped hole into occupancy, and the next booking change
+ * overwrote it anyway — so they are shown, but only bookings move a berth into them.
+ */
+const DERIVED_STATUSES: SlotStatus[] = ['reserved', 'booked']
 
 export default function Berths() {
   const location = useLocation()
@@ -46,6 +79,9 @@ export default function Berths() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [managingDocks, setManagingDocks] = useState(false)
   const [addingDock, setAddingDock] = useState(false)
+  // Docks and berths are berth configuration (`manage_slots`); a pricing-only staff member re-prices, nothing more.
+  const canConfigure = useMarinaPermissions().can('manage_slots')
+  const noConfigure = canConfigure ? undefined : translatePortalText('Only staff with “Berths & live map” access can do this')
   const [edit, setEdit] = useState<ApiBerthMapEntry | null>(null)
   const [adding, setAdding] = useState(false)
   const [view, setView] = useState<'card' | 'table'>('table')
@@ -100,13 +136,42 @@ export default function Berths() {
     setAdding(true)
   }
 
+  // The berth whose status is being written — its dropdown is disabled until
+  // the server answers, so a second pick can't race the first.
+  const [statusBusy, setStatusBusy] = useState<string | null>(null)
+
   const setBerthStatus = async (b: ApiBerthMapEntry, next: SlotStatus) => {
+    if (next === b.status) return
+    const label = STATUSES.find(s => s.value === next)?.label ?? next
+    const r = b.reservation
+    // Taking a held berth out of service doesn't move or cancel the lease — the
+    // server allows it, and the boat (or the boat on its way) keeps its booking
+    // on a berth nobody can use. Make the operator say so.
+    if (r && (next === 'maintenance' || next === 'blocked')) {
+      setStatusBusy(b.id)
+      try {
+        await confirmAndRun({
+          title: translatePortalTemplate('Mark berth {{berth}} as {{status}}?', { berth: code(b), status: translatePortalText(label) }),
+          body: translatePortalTemplate('{{boat}} is booked on this berth (reservation {{reservation}}). The booking is not moved or cancelled. If the boat has to go somewhere else, move the booking from Reservations first.', { boat: r.boatName, reservation: r.reservationNo }),
+          confirmLabel: label,
+          busyLabel: 'Saving…',
+          danger: true,
+          // Confirmed above, so tell the server it was meant (409 BERTH_HELD otherwise).
+          run: async () => { await marinaApi.setSlotStatus(b.id, next, undefined, true); await refresh() },
+          success: translatePortalTemplate('Berth {{berth}} is now {{status}}', { berth: code(b), status: translatePortalText(label) }),
+        })
+      } finally { setStatusBusy(null) }
+      return
+    }
+    setStatusBusy(b.id)
     try {
       await marinaApi.setSlotStatus(b.id, next)
-      toast(`${code(b)} → ${translatePortalText(STATUSES.find(s => s.value === next)?.label ?? next)}`)
+      toast(translatePortalTemplate('Berth {{berth}} is now {{status}}', { berth: code(b), status: translatePortalText(label) }))
       await refresh()
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not change the berth status'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'Could not change the berth status. Please try again.'), 'warn')
+    } finally {
+      setStatusBusy(null)
     }
   }
 
@@ -114,10 +179,21 @@ export default function Berths() {
   // through the delete *and* the refetch → success/failure toast. The refresh is
   // inside `run` on purpose, so "Deleting…" persists until the list actually
   // reflects the deletion rather than ending on a stale grid.
-  const remove = (b: ApiBerthMapEntry) =>
-    confirmAndRun({
-      title: `Delete berth ${code(b)}?`,
-      body: 'This cannot be undone.',
+  const remove = (b: ApiBerthMapEntry) => {
+    // The server refuses while any reservation holds the berth; say who, before
+    // asking for a confirmation that can only end in an error toast.
+    if (b.reservation) {
+      toast(translatePortalTemplate('{{boat}} is booked on berth {{berth}} (reservation {{reservation}}). Cancel, complete or move that booking first.', { boat: b.reservation.boatName, berth: code(b), reservation: b.reservation.reservationNo }), 'warn')
+      return
+    }
+    // Deleting a dock's last berth deletes the dock too (server-side); that was
+    // nowhere in the dialog.
+    const lastOnDock = berths.filter(x => x.pontoon === b.pontoon).length === 1
+    return confirmAndRun({
+      title: translatePortalTemplate('Delete berth {{berth}}?', { berth: code(b) }),
+      body: lastOnDock
+        ? translatePortalTemplate('This is the last berth on Dock {{dock}}, so the dock will be removed too. This cannot be undone.', { dock: b.pontoon })
+        : 'This cannot be undone.',
       confirmLabel: 'Delete',
       busyLabel: 'Deleting…',
       danger: true,
@@ -126,9 +202,10 @@ export default function Berths() {
         setSelected(s => { const n = new Set(s); n.delete(b.id); return n })
         await refresh()
       },
-      success: translatePortalText(`Berth ${code(b)} deleted successfully`),
+      success: translatePortalTemplate('Berth {{berth}} deleted', { berth: code(b) }),
       error: translatePortalText('Could not delete the berth. Please try again.'),
     })
+  }
 
   const toggleSelect = (id: string) => {
     const next = new Set(selected)
@@ -147,11 +224,16 @@ export default function Berths() {
 
   const bulkDelete = () => {
     const ids = Array.from(selected)
+    // "Select all" picks every filtered berth, not just the visible page — so
+    // name them, and say up front which ones the server will refuse.
+    const picked = berths.filter(b => selected.has(b.id))
+    const names = picked.slice(0, 8).map(code).join(', ') + (picked.length > 8 ? ` +${picked.length - 8}` : '')
+    const held = picked.filter(b => b.reservation).length
     return confirmAndRun({
-      title: `Delete ${formatPortalNumber(ids.length)} ${ids.length === 1 ? 'berth' : 'berths'}?`,
-      body: 'This cannot be undone.',
+      title: ids.length === 1 ? translatePortalText('Delete 1 berth?') : translatePortalTemplate('Delete {{count}} berths?', { count: formatPortalNumber(ids.length) }),
+      body: `${names}. ${held ? `${translatePortalTemplate('{{count}} of them have a booking and will not be deleted.', { count: formatPortalNumber(held) })} ` : ''}${translatePortalText('This cannot be undone.')}`,
       confirmLabel: 'Delete',
-      busyLabel: `Deleting ${formatPortalNumber(ids.length)}…`,
+      busyLabel: translatePortalTemplate('Deleting {{count}}…', { count: formatPortalNumber(ids.length) }),
       danger: true,
       run: async () => {
         setBusy(true)
@@ -170,8 +252,8 @@ export default function Berths() {
       },
       success: ({ total, failed }) =>
         failed === 0
-          ? translatePortalText(`${total} ${total === 1 ? 'berth' : 'berths'} deleted successfully`)
-          : translatePortalText(`${total - failed} of ${total} deleted · ${failed} failed`),
+          ? (total === 1 ? translatePortalText('1 berth deleted') : translatePortalTemplate('{{count}} berths deleted', { count: formatPortalNumber(total) }))
+          : translatePortalTemplate('{{done}} of {{total}} berths deleted. {{failed}} could not be deleted — they may still have a booking.', { done: formatPortalNumber(total - failed), total: formatPortalNumber(total), failed: formatPortalNumber(failed) }),
       error: translatePortalText('Could not delete the selected berths. Please try again.'),
     })
   }
@@ -180,15 +262,23 @@ export default function Berths() {
     const pontoon = pontoons.find(p => p.code === dockCode)
     const berthsInDock = berths.filter(b => b.pontoon === dockCode)
     const count = berthsInDock.length
+    // The server refuses a dock with any held berth; name them up front.
+    const heldHere = berthsInDock.filter(b => b.reservation)
+    if (heldHere.length) {
+      toast(translatePortalTemplate('Dock {{dock}} still has bookings on berths {{berths}}. Cancel, complete or move them first.', { dock: dockCode, berths: heldHere.map(code).join(', ') }), 'warn')
+      return
+    }
 
     return confirmAndRun({
-      title: `Delete Dock ${dockCode}?`,
+      title: translatePortalTemplate('Delete Dock {{dock}}?', { dock: dockCode }),
       // The berth count belongs in the body, where the operator can weigh it,
       // rather than buried in a one-line native alert.
       body:
-        count > 0
-          ? `This will also delete all ${count} ${count === 1 ? 'berth' : 'berths'} inside it. This cannot be undone.`
-          : 'This cannot be undone.',
+        count === 1
+          ? translatePortalText('This also deletes the 1 berth on it. This cannot be undone.')
+          : count > 1
+            ? translatePortalTemplate('This also deletes all {{count}} berths on it. This cannot be undone.', { count: formatPortalNumber(count) })
+            : 'This cannot be undone.',
       confirmLabel: 'Delete dock',
       busyLabel: 'Deleting…',
       danger: true,
@@ -206,7 +296,7 @@ export default function Berths() {
           setBusy(false)
         }
       },
-      success: translatePortalText(`Dock ${dockCode} deleted successfully`),
+      success: translatePortalTemplate('Dock {{dock}} deleted', { dock: dockCode }),
       error: translatePortalText('Could not delete the dock. Please try again.'),
     })
   }
@@ -216,13 +306,14 @@ export default function Berths() {
   return (
     <div>
       <PageHeader title={translatePortalText("Berth Management")} icon={<Anchor className="text-ocean-500" />}
-        sub={`${formatPortalNumber(berths.length)} slips across ${formatPortalNumber(docks.length)} dock${docks.length === 1 ? '' : 's'} · pricing, specs, connections & availability`}
+        sub={translatePortalTemplate('{{berths}} berths on {{docks}} docks · prices, boat sizes, water and power, and availability', { berths: formatPortalNumber(berths.length), docks: formatPortalNumber(docks.length) })}
         actions={<>
           <ViewToggle view={view} onChange={setView} />
-          <button className="btn-secondary flex items-center gap-1.5" onClick={() => setAddingDock(true)}><Anchor size={15} /> {translatePortalText("Add dock")}</button>
-          <button className="btn-secondary" onClick={() => setManagingDocks(true)}>{translatePortalText("Manage docks")}</button>
-          <button className="btn-primary" onClick={openAdd}><Plus size={16} /> {translatePortalText("Add berth")}</button>
+          <button className="btn-secondary flex items-center gap-1.5" disabled={!canConfigure} title={noConfigure} onClick={() => setAddingDock(true)}><Anchor size={15} /> {translatePortalText("Add dock")}</button>
+          <button className="btn-secondary" disabled={!canConfigure} title={noConfigure} onClick={() => setManagingDocks(true)}>{translatePortalText("Manage docks")}</button>
+          <button className="btn-primary" disabled={!canConfigure} title={noConfigure} onClick={openAdd}><Plus size={16} /> {translatePortalText("Add berth")}</button>
         </>} />
+      <StaffAccessNote need={['manage_slots']} action="Adding, editing or blocking berths and docks" />
 
       <div className="mb-4 flex gap-1.5 rounded-2xl bg-white p-1.5 shadow-soft w-fit">
         {(['berths', 'plans'] as const).map(t => (
@@ -243,10 +334,10 @@ export default function Berths() {
         <div className="mb-4 flex items-start gap-2.5 rounded-2xl bg-amber-50 px-4 py-3 ring-1 ring-amber-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-600" />
           <div className="text-[13px] leading-relaxed text-amber-800">
-            <b>{translatePortalText("Your berths cannot be booked yet.")}</b> {translatePortalText("Boat owners choose a rental duration\n            (for example “Monthly — 30 days”) before they can pay, and you have not published\n            any.")}{' '}
+            <b>{translatePortalText("Your berths cannot be booked yet.")}</b> {translatePortalText("Before paying, boat owners pick how long they want to stay (for example “Monthly — 30 days”), and you have not added any stay lengths yet.")}{' '}
             <button onClick={() => setTab('plans')} className="font-bold underline underline-offset-2">
               {translatePortalText("Add a dock plan\n            ")}</button>{' '}
-            {translatePortalText("to open your marina for reservations. Plans carry no price of their own — the cost is\n            always this berth’s monthly rate ÷ 30 × the plan’s days.\n          ")}</div>
+            {translatePortalText("to open your marina for bookings. A plan has no price of its own: the price is the berth’s monthly rate divided by 30, times the number of days in the plan.")}</div>
         </div>
       )}
 
@@ -259,7 +350,7 @@ export default function Berths() {
         )}
 
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search berth or category…")} />
+          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search by berth, type or boat…")} />
           {['All', ...docks].map(d => (
             <button key={d} onClick={() => setDock(d)} className={`chip transition ${dock === d ? 'bg-deep-900 text-white' : 'bg-white ring-1 ring-slate-200 text-slate-500 hover:ring-ocean-300'}`}>{d === 'All' ? translatePortalText('All docks') : `${translatePortalText('Dock ')}${d}`}</button>
           ))}
@@ -268,7 +359,7 @@ export default function Berths() {
               onClick={() => removeDock(dock)}
               disabled={busy}
               className="chip bg-rose-50 text-rose-600 ring-1 ring-rose-200 hover:bg-rose-100 font-semibold flex items-center gap-1 transition"
-              title={translatePortalText(`Delete Dock ${dock} and all its berths`)}
+              title={translatePortalTemplate('Delete Dock {{dock}} and all its berths', { dock })}
             >
               <Trash2 size={13} /> {translatePortalText("Delete Dock ")}{dock}
             </button>
@@ -277,7 +368,7 @@ export default function Berths() {
             <option value="All">{translatePortalText("All statuses")}</option>{STATUSES.map(s => <option key={s.value} value={s.value}>{translatePortalText(s.label)}</option>)}
           </select>
           <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="input !w-auto !py-2 text-xs font-semibold">
-            <option value="All">{translatePortalText("All categories")}</option>{CATEGORIES.map(c => <option key={c} value={c}>{translatePortalText(humanize(c))}</option>)}
+            <option value="All">{translatePortalText("All berth types")}</option>{CATEGORIES.map(c => <option key={c} value={c}>{categoryLabel(c)}</option>)}
           </select>
           <span className="ms-auto text-xs font-semibold text-slate-400">{formatPortalNumber(rows.length)} {translatePortalText("shown")}</span>
         </div>
@@ -293,15 +384,16 @@ export default function Berths() {
           </motion.div>
         )}
 
-        <AsyncBlock state={state} loadingLabel={translatePortalText('Loading berth inventory…')}
-          empty={d => d.berths.length === 0 ? { icon: '🅿️', text: translatePortalText('No berths yet — use “Add berth” to lay out your first dock.') } : null}>
+        <AsyncBlock state={state} loadingLabel={translatePortalText('Loading your berths…')}
+          empty={d => d.berths.length === 0 ? { icon: '🅿️', text: translatePortalText('No berths yet. Click “Add berth” to set up your first one.') } : null}>
           {() => rows.length === 0 ? (
-            <div className="card"><EmptyState icon="🔍" text={translatePortalText('No berths match those filters')} /></div>
+            <div className="card"><EmptyState icon="🔍" text={translatePortalText('No berths match these filters. Try clearing the search or picking “All”.')} /></div>
           ) : view === 'card' ? (
           <div className="space-y-4">
             <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
               {berthTf.pagedRows.map((b, i) => {
                 const boat = b.reservation
+                const hold = holdOf(b)
                 return (
                   <motion.div key={b.id} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i * 0.03, 0.4) }}
                     className="card card-hover group relative overflow-hidden p-5">
@@ -314,31 +406,31 @@ export default function Berths() {
                           <div className="flex items-center gap-1.5">
                             <h3 className="font-display text-lg font-extrabold text-deep-900">{code(b)}</h3>
                             {b.images && b.images.length > 0 && (
-                              <span className="flex items-center gap-0.5 rounded-full bg-ocean-50 px-1.5 py-0.5 text-[10px] font-bold text-ocean-600 ring-1 ring-ocean-200" title={translatePortalText(`${b.images.length} photo(s)`)}>
+                              <span className="flex items-center gap-0.5 rounded-full bg-ocean-50 px-1.5 py-0.5 text-[10px] font-bold text-ocean-600 ring-1 ring-ocean-200" title={translatePortalTemplate('Photos: {{count}}', { count: formatPortalNumber(b.images.length) })}>
                                 <Camera size={10} /> {formatPortalNumber(b.images.length)}
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-slate-400">{translatePortalText(humanize(b.category))} {translatePortalText("· Dock ")}{b.pontoon}</p>
+                          <p className="text-xs text-slate-400">{categoryLabel(b.category)} {translatePortalText("· Dock ")}{b.pontoon}</p>
                         </div>
                       </div>
                       <Badge dot={b.status === 'booked'}>{translatePortalText(STATUSES.find(s => s.value === b.status)?.label ?? b.status)}</Badge>
                     </div>
-                    {boat && <p className="mt-2 truncate rounded-xl bg-ocean-50 px-3 py-1.5 text-xs font-bold text-ocean-700">⛵ {boat.boatName} {translatePortalText("docked")}</p>}
+                    {hold && <p className="mt-2 truncate rounded-xl bg-ocean-50 px-3 py-1.5 text-xs font-bold text-ocean-700">{hold.icon} {hold.boat} · {translatePortalText(hold.state)}</p>}
                     {!boat && b.workOrder && <p className="mt-2 truncate rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-700">🔧 {b.workOrder.title}</p>}
                     <div className="mt-3 grid grid-cols-3 gap-1.5 text-center text-[11px]">
-                      {[['LOA', b.maxLength], ['Beam', b.maxWidth], ['Draft', b.maxDepth]].map(([l, v]) => (
-                        <div key={l as string} className="rounded-lg bg-sand py-1.5"><p className="font-extrabold text-deep-900">{v != null ? `${v} m` : '—'}</p><p className="text-slate-400">{l}</p></div>
+                      {[['Max length', b.maxLength], ['Max width', b.maxWidth], ['Max depth', b.maxDepth]].map(([l, v]) => (
+                        <div key={l as string} className="rounded-lg bg-sand py-1.5"><p className="font-extrabold text-deep-900">{metres(v as number | undefined)}</p><p className="text-slate-400">{translatePortalText(l as string)}</p></div>
                       ))}
                     </div>
                     <div className="mt-3 flex items-center gap-2 text-slate-400">
                       <span title={translatePortalText("Water")} className={b.hasWater ? 'text-ocean-500' : 'opacity-25'}><Droplets size={15} /></span>
-                      <span title={`${translatePortalText('Power')} ${b.powerSupply ?? translatePortalText('not set')}`} className="text-amber-500 flex items-center gap-0.5 text-[10px] font-bold"><Zap size={15} />{b.powerSupply ?? '—'}</span>
+                      <span title={translatePortalTemplate('Power supply: {{power}}', { power: b.powerSupply ?? translatePortalText('not set') })} className="text-amber-500 flex items-center gap-0.5 text-[10px] font-bold"><Zap size={15} />{b.powerSupply ?? '—'}</span>
                       <span title={translatePortalText("Wi-Fi")} className={b.hasWifi ? 'text-emerald-500' : 'opacity-25'}><Wifi size={15} /></span>
                       <span className="ms-auto text-right">
                         {b.monthlyPrice != null && b.monthlyPrice > 0 ? (<>
                           <b className="font-display text-base font-extrabold text-deep-900">{formatMoney(b.monthlyPrice, currency)}</b>
-                          <span className="text-[10px]">{translatePortalText("/mo")}</span>
+                          <span className="text-[10px]">{translatePortalText("/month")}</span>
                         </>) : (
                           <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-700 ring-1 ring-amber-200"
                             title={translatePortalText("Boaters cannot book this berth until you set a monthly rate.")}>
@@ -348,8 +440,13 @@ export default function Berths() {
                     </div>
                     <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3">
                       <select value={b.status} onChange={e => setBerthStatus(b, e.target.value as SlotStatus)}
+                        disabled={statusBusy === b.id}
                         className="input !w-auto flex-1 !py-1.5 text-xs font-semibold">
-                        {STATUSES.map(s => <option key={s.value} value={s.value}>{translatePortalText(s.label)}</option>)}
+                        {STATUSES.map(s => (
+                          <option key={s.value} value={s.value} disabled={DERIVED_STATUSES.includes(s.value) && s.value !== b.status}>
+                            {translatePortalText(s.label)}{DERIVED_STATUSES.includes(s.value) && s.value !== b.status ? ` (${translatePortalText('set by bookings')})` : ''}
+                          </option>
+                        ))}
                       </select>
                       <button className="btn-ghost !p-2" title={translatePortalText("Edit")} onClick={() => openEdit(b)}><Pencil size={14} /></button>
                       <button className="btn-ghost !p-2 hover:!bg-rose-50 hover:!border-rose-200 hover:text-rose-500" title={translatePortalText("Delete")} onClick={() => remove(b)}><Trash2 size={14} /></button>
@@ -370,11 +467,12 @@ export default function Berths() {
                         checked={rows.length > 0 && selected.size === rows.length}
                         onChange={toggleSelectAll} />
                     </th>
-                    <th className="th">{translatePortalText("Berth")}</th><th className="th">{translatePortalText("Boat docked")}</th><th className="th">{translatePortalText("Specs (LOA/beam/draft)")}</th><th className="th">{translatePortalText("Connections")}</th><th className="th text-right">{translatePortalText("Monthly rate")}</th><th className="th">{translatePortalText("Status")}</th><th className="th text-right">{translatePortalText("Actions")}</th>
+                    <th className="th">{translatePortalText("Berth")}</th><th className="th">{translatePortalText("Boat & reservation")}</th><th className="th">{translatePortalText("Specs (LOA/beam/draft)")}</th><th className="th">{translatePortalText("Connections")}</th><th className="th text-right">{translatePortalText("Monthly rate")}</th><th className="th">{translatePortalText("Status")}</th><th className="th text-right">{translatePortalText("Actions")}</th>
                   </tr></thead>
                   <tbody>
                     {berthTf.pagedRows.map((b, i) => {
                       const boat = b.reservation
+                      const hold = holdOf(b)
                       return (
                         <motion.tr key={b.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: Math.min(i * 0.03, 0.4) }}
                           className={`border-b transition ${selected.has(b.id) ? 'bg-ocean-50/50 border-ocean-100' : 'border-slate-50 hover:bg-sand/60'}`}>
@@ -395,10 +493,10 @@ export default function Berths() {
                             <p className="text-[11px] text-slate-400">{translatePortalText(humanize(b.category))} {translatePortalText("· Dock ")}{b.pontoon}</p>
                           </td>
                           <td className="td text-xs text-slate-500">
-                            {boat ? <>⛵ {boat.boatName}<p className="text-[11px] text-slate-400">{translatePortalText("until ")}{fmtDate(boat.endDate)}</p></> : b.workOrder ? <span className="text-amber-600">🔧 {b.workOrder.title}</span> : '—'}
+                            {boat && hold ? <>{hold.icon} {hold.boat}<p className="text-[11px] text-slate-400">{translatePortalText(hold.state)} · {fmtDate(boat.startDate)} → {fmtDate(boat.endDate)}</p></> : b.workOrder ? <span className="text-amber-600">🔧 {b.workOrder.title}</span> : '—'}
                           </td>
                           <td className="td whitespace-nowrap text-xs text-slate-500">
-                            {[b.maxLength, b.maxWidth, b.maxDepth].map(v => (v != null ? `${v}m` : '—')).join(' / ')}
+                            {[b.maxLength, b.maxWidth, b.maxDepth].map(metres).join(' / ')}
                           </td>
                           <td className="td">
                             <span className="flex items-center gap-2 text-slate-400">
@@ -420,8 +518,13 @@ export default function Berths() {
                           </td>
                           <td className="td">
                             <select value={b.status} onChange={e => setBerthStatus(b, e.target.value as SlotStatus)}
+                              disabled={statusBusy === b.id}
                               className="input !w-auto !py-1.5 text-xs font-semibold">
-                              {STATUSES.map(s => <option key={s.value} value={s.value}>{translatePortalText(s.label)}</option>)}
+                              {STATUSES.map(s => (
+                                <option key={s.value} value={s.value} disabled={DERIVED_STATUSES.includes(s.value) && s.value !== b.status}>
+                                  {translatePortalText(s.label)}{DERIVED_STATUSES.includes(s.value) && s.value !== b.status ? ` (${translatePortalText('set by bookings')})` : ''}
+                                </option>
+                              ))}
                             </select>
                           </td>
                           <td className="td">
@@ -447,6 +550,7 @@ export default function Berths() {
           berth={edit}
           pontoons={pontoons}
           docks={docks}
+          berths={berths}
           onSaved={refresh}
         />
 
@@ -527,16 +631,28 @@ function DockPlansPanel({ onChanged }: { onChanged?: () => void }) {
     }
   }, [location.hash])
 
+  // The Save button had no busy state: a double click created the plan twice,
+  // and boat owners then saw two identical "Monthly" options.
+  const [saving, setSaving] = useState(false)
+  const [toggling, setToggling] = useState<string | null>(null)
+
   const save = async () => {
+    if (saving) return
     if (!form.name.trim() || !form.days || form.days < 1) { toast(translatePortalText('Give the plan a name and a duration in days'), 'warn'); return }
+    // The server takes whole days, 1–1000; say so here rather than relaying its validation error.
+    if (!Number.isInteger(form.days) || form.days > 1000) { toast(translatePortalText('Duration must be a whole number of days, from 1 to 1000'), 'warn'); return }
+    setSaving(true)
     try {
-      if (editing) await marinaApi.dockPlans.update(editing.id, form)
-      else await marinaApi.dockPlans.create(form)
+      const body = { ...form, name: form.name.trim() }
+      if (editing) await marinaApi.dockPlans.update(editing.id, body)
+      else await marinaApi.dockPlans.create(body)
       await reload()
       setModalOpen(false)
       toast(translatePortalText(editing ? 'Plan updated' : 'Plan created'))
     } catch (e) {
       toast(translatePortalText(e instanceof Error ? e.message : 'Could not save the plan'), 'warn')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -556,11 +672,17 @@ function DockPlansPanel({ onChanged }: { onChanged?: () => void }) {
     })
 
   const toggleActive = async (p: DockPlan) => {
+    if (toggling) return
+    setToggling(p.id)
     try {
       await marinaApi.dockPlans.update(p.id, { isActive: !p.isActive })
       await reload()
+      // It changed what boat owners can book — confirm it, like every other write here.
+      toast(translatePortalText(p.isActive ? 'Plan hidden from boat owners' : 'Plan visible to boat owners'))
     } catch (e) {
       toast(translatePortalText(e instanceof Error ? e.message : 'Could not update the plan'), 'warn')
+    } finally {
+      setToggling(null)
     }
   }
 
@@ -586,7 +708,7 @@ function DockPlansPanel({ onChanged }: { onChanged?: () => void }) {
                       <td className="td font-semibold text-deep-900">{p.name}</td>
                       <td className="td text-slate-500">{translatePortalText(`${p.days} ${p.days === 1 ? 'day' : 'days'}`)}{p.days % 30 === 0 ? ` (${translatePortalText(`${p.days / 30} ${p.days / 30 === 1 ? 'month' : 'months'}`)})` : ''}</td>
                       <td className="td">
-                        <button onClick={() => toggleActive(p)} className={`chip ${p.isActive ? 'bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200' : 'bg-slate-100 text-slate-400 ring-1 ring-slate-200'}`}>
+                        <button onClick={() => toggleActive(p)} disabled={toggling === p.id} className={`chip disabled:opacity-50 ${p.isActive ? 'bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200' : 'bg-slate-100 text-slate-400 ring-1 ring-slate-200'}`}>
                           {translatePortalText(p.isActive ? 'Visible to boat owners' : 'Hidden')}
                         </button>
                       </td>
@@ -608,12 +730,12 @@ function DockPlansPanel({ onChanged }: { onChanged?: () => void }) {
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? translatePortalText(`✏️ Edit ${editing.name}`) : translatePortalText("➕ Add dock plan")}>
         <div className="grid gap-4">
           <div><label className="label">{translatePortalText("Plan name")}</label><input id="plan_name" className="input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder={translatePortalText("e.g. Monthly, 20-Day Flex")} /></div>
-          <div><label className="label">{translatePortalText("Duration (days)")}</label><input type="number" min={1} className="input" value={form.days} onChange={e => setForm(f => ({ ...f, days: Math.max(1, Number(e.target.value)) }))} /></div>
+          <div><label className="label">{translatePortalText("Duration (days)")}</label><input type="number" min={1} max={1000} step={1} className="input" value={form.days} onChange={e => setForm(f => ({ ...f, days: Math.max(1, Number(e.target.value)) }))} /></div>
           <label className="flex items-center gap-2 text-sm font-semibold text-slate-500"><input type="checkbox" checked={form.isActive} onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))} /> {translatePortalText("Visible to boat owners")}</label>
         </div>
         <div className="mt-6 flex justify-end gap-2">
-          <button className="btn-ghost" onClick={() => setModalOpen(false)}>{translatePortalText("Cancel")}</button>
-          <button className="btn-primary" onClick={save}>{translatePortalText(editing ? 'Save changes' : 'Create plan')}</button>
+          <button className="btn-ghost" onClick={() => setModalOpen(false)} disabled={saving}>{translatePortalText("Cancel")}</button>
+          <button className="btn-primary" onClick={save} disabled={saving}>{translatePortalText(saving ? 'Saving…' : editing ? 'Save changes' : 'Create plan')}</button>
         </div>
       </Modal>
     </div>

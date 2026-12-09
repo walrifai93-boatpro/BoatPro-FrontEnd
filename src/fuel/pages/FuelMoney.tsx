@@ -5,8 +5,10 @@ import { FuelReportsSnapshot } from './FuelReportsSnapshot'
 import { useLocation } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Download, Send, TrendingUp, TicketPercent, Building2, CreditCard, Landmark, ShieldCheck } from 'lucide-react'
-import { money, shortDate, toCreditAccount, toInvoice, type FuelInvoice } from '../fuelData'
+import { money, shortDate, toCreditAccount, toInvoice, fuelUnit, type FuelInvoice } from '../fuelData'
 import { fuelApi, type ApiFuelCoupon } from '../fuelApi'
+import { CouponManager, type CouponAdapter } from '../../components/CouponManager'
+import { couponsApi, type ApiCoupon } from '../../api'
 import { useFuel, useFuelResource } from '../fuelStore'
 import { Section, Modal, StatCard, Progress, LoadingState, ErrorState, EmptyState, LoadingButton, toast, download, toCSV } from '../../ui'
 import { FuelHeader, FBadge, Metric } from '../fuelUi'
@@ -37,9 +39,15 @@ export function FuelPricing() {
   const isUnapproved = !isAllStations && isStationUnapproved(currentStation)
 
   const [prices, setPrices] = useState<Record<string, number>>({})
-  const [couponOpen, setCouponOpen] = useState(false)
-  const [newCoupon, setNewCoupon] = useState({ code: '', desc: '', discount: '', expires: '' })
   const [busy, setBusy] = useState(false)
+  const couponAdapter = useMemo<CouponAdapter>(() => ({
+    list: async () => (await fuelApi.pricing(isAllStations ? undefined : currentStationId ?? undefined, isAllStations)).data.coupons as unknown as ApiCoupon[],
+    create: (input) => fuelApi.createCoupon(input as Parameters<typeof fuelApi.createCoupon>[0]),
+    update: (id, input) => fuelApi.updateCoupon(id, input as Partial<ApiFuelCoupon>),
+    remove: (id) => fuelApi.deleteCoupon(id),
+    // Who used a code is the owner's to see; station staff get an empty list.
+    redemptions: async (id) => (await couponsApi.redemptions(id)).data.items,
+  }), [currentStationId, isAllStations])
 
   useEffect(() => {
     const handleFocus = (e: any) => {
@@ -66,7 +74,6 @@ export function FuelPricing() {
   }, [res.data])
 
   const products = res.data?.products ?? []
-  const coupons = res.data?.coupons ?? []
 
   const dirty = useMemo(
     () => products.filter(p => prices[p.key] !== undefined && prices[p.key] !== p.price),
@@ -88,30 +95,6 @@ export function FuelPricing() {
       toast(translatePortalText(`Price list published — ${dirty.length} product${dirty.length === 1 ? '' : 's'} updated`))
     } catch (e) {
       toast(translatePortalText(e instanceof Error ? e.message : 'Could not publish the price list'), 'warn')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const createCoupon = async () => {
-    const code = newCoupon.code.trim().toUpperCase()
-    // The discount field is free text ("10% off diesel") — take the percentage.
-    const pct = parseFloat(newCoupon.discount.replace(/[^\d.]/g, ''))
-    if (!code || !(pct > 0)) { toast(translatePortalText("Enter a code and a percentage discount"), 'warn'); return }
-    setBusy(true)
-    try {
-      await fuelApi.createCoupon({
-        code,
-        description: newCoupon.desc.trim() || 'Promo code',
-        discountPct: Math.min(100, pct),
-        expiresAt: newCoupon.expires || undefined,
-      })
-      setNewCoupon({ code: '', desc: '', discount: '', expires: '' })
-      setCouponOpen(false)
-      await res.reload()
-      toast(translatePortalText(`Coupon created — ${code}`))
-    } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not create the coupon'), 'warn')
     } finally {
       setBusy(false)
     }
@@ -157,7 +140,7 @@ export function FuelPricing() {
                     <input type="number" step="0.05" value={prices[f.key] ?? f.price}
                       onChange={e => setPrices(p => ({ ...p, [f.key]: +e.target.value }))}
                       className="input !px-2 !py-1.5 font-display !text-base font-extrabold" />
-                    <span className="text-[10px] font-bold text-slate-400">/{f.unit}</span>
+                    <span className="text-[10px] font-bold text-slate-400">/{fuelUnit(f.unit)}</span>
                   </div>
                 </motion.div>
               )
@@ -166,48 +149,14 @@ export function FuelPricing() {
         )}
       </Section>
 
-      {/* coupons */}
-      <Section title={translatePortalText("Coupons & promotions")} sub={translatePortalText("Discount codes redeemable at checkout")}
-        actions={<button className="btn-fuel !py-1.5 !px-3 text-xs" onClick={() => setCouponOpen(true)}><TicketPercent size={13} />{translatePortalText(" New coupon")}</button>}>
-        {coupons.length === 0 ? <EmptyState icon="🎟️" text={translatePortalText("No promo codes yet")} /> : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {coupons.map((c: ApiFuelCoupon, i) => {
-              const max = c.usageLimit ?? 0
-              const live = c.isActive && (!c.expiresAt || new Date(c.expiresAt) > new Date())
-              return (
-                <motion.div key={c._id} initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: i * 0.06 }}
-                  className={`relative overflow-hidden rounded-2xl border-2 border-dashed p-4 ${live ? 'border-amber-300 bg-amber-50/50' : 'border-slate-200 bg-slate-50 opacity-70'}`}>
-                  <span className="absolute -start-2.5 top-1/2 h-5 w-5 -translate-y-1/2 rounded-full bg-white border-2 border-dashed border-amber-300" />
-                  <span className="absolute -end-2.5 top-1/2 h-5 w-5 -translate-y-1/2 rounded-full bg-white border-2 border-dashed border-amber-300" />
-                  <p className="font-display text-lg font-extrabold tracking-widest text-deep-900">{c.code}</p>
-                  <p className="text-xs font-bold text-amber-600">{c.discountPct}{translatePortalText("% off")}</p>
-                  <p className="mt-1 text-[11px] text-slate-400">{c.description ?? translatePortalText('Promo code')}{translatePortalText(" · expires ")}{shortDate(c.expiresAt)}</p>
-                  <div className="mt-2.5"><Progress pct={max ? Math.round(c.usedCount / max * 100) : 0} tone="bg-gradient-to-r from-amber-500 to-orange-400" /></div>
-                  <p className="mt-1 text-[10px] font-bold text-slate-400">{c.usedCount} / {max || '∞'}{translatePortalText(" redeemed")}</p>
-                </motion.div>
-              )
-            })}
-          </div>
-        )}
-      </Section>
-
-      <Modal open={couponOpen} onClose={() => setCouponOpen(false)} title={translatePortalText("🎟️ New coupon")}>
-        <div className="space-y-3">
-          <div><label className="label">{translatePortalText("Code")}</label>
-            <input className="input" placeholder={translatePortalText("e.g. SUNSET26")} value={newCoupon.code}
-              onChange={e => setNewCoupon(c => ({ ...c, code: e.target.value }))} /></div>
-          <div><label className="label">{translatePortalText("Description")}</label>
-            <input className="input" placeholder={translatePortalText("e.g. Sunset season promo")} value={newCoupon.desc}
-              onChange={e => setNewCoupon(c => ({ ...c, desc: e.target.value }))} /></div>
-          <div><label className="label">{translatePortalText("Discount")}</label>
-            <input className="input" placeholder={translatePortalText("e.g. 10% off diesel")} value={newCoupon.discount}
-              onChange={e => setNewCoupon(c => ({ ...c, discount: e.target.value }))} /></div>
-          <div><label className="label">{translatePortalText("Expires")}</label>
-            <input type="date" className="input" value={newCoupon.expires}
-              onChange={e => setNewCoupon(c => ({ ...c, expires: e.target.value }))} /></div>
-          <button className="btn-fuel w-full !justify-center" disabled={busy} onClick={createCoupon}>{translatePortalText("Create coupon")}</button>
-        </div>
-      </Modal>
+      {/* coupons: the station's own codes, for the boat providers who buy its fuel */}
+      <CouponManager
+        accent="btn-fuel"
+        adapter={couponAdapter}
+        scopes={[{ value: 'fuel', label: translatePortalText('Fuel orders') }]}
+        title={translatePortalText('Coupons & promotions')}
+        sub={translatePortalText('Codes boat providers enter when they order fuel. Taken off the fuel before levies and VAT.')}
+      />
     </div>
   )
 }
@@ -614,7 +563,7 @@ export function FuelBilling() {
             <input className="input" placeholder={translatePortalText("e.g. Marcus Webb")} value={newInvoice.customer}
               onChange={e => setNewInvoice(v => ({ ...v, customer: e.target.value }))} /></div>
           <div><label className="label">{translatePortalText("Items")}</label>
-            <input className="input" placeholder={translatePortalText("e.g. 380 gal Marine Diesel · Dockside")} value={newInvoice.items}
+            <input className="input" placeholder={translatePortalText("e.g. 1,400 L Marine Diesel · Dockside")} value={newInvoice.items}
               onChange={e => setNewInvoice(v => ({ ...v, items: e.target.value }))} /></div>
           <div><label className="label">{translatePortalText("Amount")}</label>
             <input type="number" step="0.01" className="input" placeholder="0.00" value={newInvoice.amount}

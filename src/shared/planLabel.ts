@@ -1,4 +1,5 @@
 import type { PlanKind, PlanSummary } from '../api'
+import { translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 
 /**
  * How a provider's plan is named on screen.
@@ -31,9 +32,9 @@ export function planKindOf(ob: OnboardingBilling | null | undefined): PlanKind |
 /** A short chip label: "Fixed fee", "Commission", "Subscription". */
 export function planModelLabel(ob: OnboardingBilling | null | undefined): string {
   const kind = planKindOf(ob)
-  if (kind === 'fixed_fee') return 'Fixed fee'
-  if (kind === 'commission') return 'Commission'
-  if (kind === 'subscription') return 'Subscription'
+  if (kind === 'fixed_fee') return translatePortalText('Fixed fee')
+  if (kind === 'commission') return translatePortalText('Commission')
+  if (kind === 'subscription') return translatePortalText('Subscription')
   return '—'
 }
 
@@ -51,11 +52,11 @@ export function planTermsLabel(
   const kind = planKindOf(ob)
   switch (kind) {
     case 'fixed_fee':
-      return `Fixed fee · ${currency} ${ob?.commissionFixedAmount ?? 0} per transaction`
+      return translatePortalTemplate('Fixed fee · {{currency}} {{amount}} per transaction', { currency, amount: ob?.commissionFixedAmount ?? 0 })
     case 'commission':
-      return `Commission · ${ob?.commissionRate ?? 0}%`
+      return translatePortalTemplate('Commission · {{rate}}%', { rate: ob?.commissionRate ?? 0 })
     case 'subscription':
-      return 'Subscription'
+      return translatePortalText('Subscription')
     default:
       return '—'
   }
@@ -91,14 +92,19 @@ export function providerPlanLabel(ob: OnboardingPlan | null | undefined, currenc
   const pkg = obj(ob?.subscriptionPackageId)
   if (pkg?.name) {
     const months = pkg.durationMonths || 1
-    const per = months === 1 ? 'mo' : months === 12 ? 'yr' : `${months}mo`
-    return `${pkg.name} · ${currency} ${pkg.price ?? 0}/${per}`
+    const price = pkg.price ?? 0
+    if (months === 1) return translatePortalTemplate('{{name}} · {{currency}} {{price}}/mo', { name: pkg.name, currency, price })
+    if (months === 12) return translatePortalTemplate('{{name}} · {{currency}} {{price}}/yr', { name: pkg.name, currency, price })
+    return translatePortalTemplate('{{name}} · {{currency}} {{price}}/{{months}}mo', { name: pkg.name, currency, price, months })
   }
   const legacy = obj(ob?.subscriptionPlan)
   if (legacy?.name) {
-    return `${legacy.name} · ${currency} ${legacy.price ?? legacy.priceAed ?? 0}/${legacy.interval === 'yearly' ? 'yr' : 'mo'}`
+    return translatePortalTemplate(
+      legacy.interval === 'yearly' ? '{{name}} · {{currency}} {{price}}/yr' : '{{name}} · {{currency}} {{price}}/mo',
+      { name: legacy.name, currency, price: legacy.price ?? legacy.priceAed ?? 0 },
+    )
   }
-  return 'Subscription · no package'
+  return translatePortalText('Subscription · no package')
 }
 
 /** The same line for a resolved `PlanSummary` from an invite link. */

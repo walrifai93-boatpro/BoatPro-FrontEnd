@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { UploadCloud, CheckCircle2, Loader2, FileText } from 'lucide-react'
 import { fileUrl } from '../api'
 import { pickFiles, toast } from '../ui'
-import { translatePortalText } from '../i18n/runtime'
+import { translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 
 /** Single-file upload control (ID photo, CR/VAT certificate, profile photo, …). */
 export default function FileUploadInput({
@@ -24,7 +24,9 @@ export default function FileUploadInput({
     setBusy(true)
     try {
       await onUpload(files[0])
-      toast(`${translatePortalText('Uploaded')} ${translatePortalText(label)}`)
+      // A template, so Arabic can order the words itself: glued together, "Uploaded" matched the
+      // lowercase "uploaded" entry and the toast read «مرفوعة الصورة الشخصية».
+      toast(translatePortalTemplate('Uploaded {{label}}', { label: translatePortalText(label) }))
     } catch (e) {
       toast(translatePortalText(e instanceof Error ? e.message : 'Upload failed'), 'warn')
     } finally {

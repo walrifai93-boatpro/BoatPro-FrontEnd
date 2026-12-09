@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router-dom'
+import { businessNameOf } from '../../utils/localizedName'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { motion } from 'framer-motion'
@@ -385,7 +386,7 @@ function BookingsPage() {
                   <img src={customer?.avatar || PLACEHOLDER_AVATAR} className="h-9 w-9 shrink-0 rounded-full object-cover ring-2 ring-white shadow-soft" />
                   <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">#{b._id.slice(-6)}</p><p className="truncate text-[11px] text-slate-400">{customer?.name || 'Unknown'}</p></div>
                 </div>
-                <div className="min-w-0 text-xs"><p className="flex items-center gap-1.5 truncate font-semibold text-deep-800"><span>{meta.icon}</span>{translatePortalText(meta.label)}</p><p className="truncate text-[11px] text-slate-400">{provider?.business?.businessName || provider?.name || '—'}</p></div>
+                <div className="min-w-0 text-xs"><p className="flex items-center gap-1.5 truncate font-semibold text-deep-800"><span>{meta.icon}</span>{translatePortalText(meta.label)}</p><p className="truncate text-[11px] text-slate-400">{businessNameOf(provider?.business) || provider?.name || '—'}</p></div>
                 <div className="text-xs text-slate-500 whitespace-nowrap">{formatPortalDate(new Date(b.createdAt))}</div>
                 <div className="text-[13px] font-extrabold text-deep-900 whitespace-nowrap">{money(b.amount)}{!!b.commissionAmount && <p className="text-[10px] font-semibold text-emerald-600">+{money(b.commissionAmount)} {translatePortalText(" comm.")}</p>}</div>
                 <div className="whitespace-nowrap"><ABadge dot={b.status === 'paid'}>{translatePortalText(PAYMENT_STATUS_LABEL[b.status] || b.status)}</ABadge></div>
@@ -408,7 +409,7 @@ function BookingsPage() {
           <div className="space-y-4">
             <div className="flex items-center gap-3 rounded-xl bg-sand p-3">
               <img src={customer?.avatar || PLACEHOLDER_AVATAR} className="h-11 w-11 rounded-full object-cover" />
-              <div className="min-w-0 flex-1"><p className="text-sm font-extrabold text-deep-900">{customer?.name || 'Unknown'}</p><p className="text-xs text-slate-400">{meta.icon} {translatePortalText(meta.label)} · {provider?.business?.businessName || provider?.name || '—'}</p></div>
+              <div className="min-w-0 flex-1"><p className="text-sm font-extrabold text-deep-900">{customer?.name || 'Unknown'}</p><p className="text-xs text-slate-400">{meta.icon} {translatePortalText(meta.label)} · {businessNameOf(provider?.business) || provider?.name || '—'}</p></div>
               <ABadge dot={sel.status === 'paid'}>{translatePortalText(PAYMENT_STATUS_LABEL[sel.status] || sel.status)}</ABadge>
             </div>
             <div className="relative space-y-3 ps-6">

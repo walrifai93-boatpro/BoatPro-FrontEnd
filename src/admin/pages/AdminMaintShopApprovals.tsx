@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { businessNameOf } from '../../utils/localizedName'
 import { TableToolbar, useTableFilters, type TableFiltersConfig } from '../../shared/TableFilters'
 import { motion } from 'framer-motion'
 import {
@@ -19,13 +20,15 @@ import {
   Users,
   ListChecks,
   Camera,
-  Ship,
 } from 'lucide-react'
 import { PageWrap } from './_shared'
 import { AdminHeader } from '../adminUi'
 import { Modal, toast, Counter, CardGridSkeleton } from '../../ui'
-import { formatPortalNumber, formatPortalPercent, translatePortalText } from '../../i18n/runtime'
-import { adminApi, fileUrl, type AdminMaintShopApproval } from '../../api'
+import { confirm } from '../../async'
+import { money } from '../../format'
+import { formatPortalNumber, formatPortalPercent, isPortalArabic, translatePortalText } from '../../i18n/runtime'
+import { adminApi, fileUrl, type AdminMaintShopApproval, type MaintenanceCategory } from '../../api'
+import { MaintCategoryIcon, maintCategoryName, maintCategoryOf, maintFieldLabel, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
 
 const TABS = [
   { key: 'pending', label: 'Pending Review' },
@@ -36,36 +39,25 @@ const TABS = [
 ] as const
 
 /**
- * The two kinds of maintenance vendor.
+ * The kinds of maintenance vendor — the admin-managed categories (normal
+ * maintenance, boat ramps, …).
  *
  * A shop registered before boat ramps existed carries no `serviceType` at all,
  * and every one of those is an ordinary workshop — the server resolves it that
  * way in both the public catalogue and this endpoint's own filter, so the queue
- * has to read it the same way rather than showing a third, unclassified state.
+ * reads it the same way (`shopCategoryKeys`) rather than showing a third,
+ * unclassified state. A vendor offering several categories is listed under each.
  */
-const SERVICE_TYPES = [
-  { key: '', label: 'All types', icon: Sliders },
-  { key: 'maintenance', label: 'Normal maintenance', icon: Wrench },
-  { key: 'boat_ramp', label: "Boat's ramp", icon: Ship },
-] as const
-
-type ServiceTypeKey = (typeof SERVICE_TYPES)[number]['key']
-
-const serviceTypeOf = (s: AdminMaintShopApproval): 'maintenance' | 'boat_ramp' =>
-  s.serviceType === 'boat_ramp' ? 'boat_ramp' : 'maintenance'
-
-const SERVICE_TYPE_META = {
-  maintenance: {
-    label: 'Normal maintenance',
-    chip: 'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300',
-    Icon: Wrench,
-  },
-  boat_ramp: {
-    label: "Boat's ramp",
-    chip: 'bg-teal-100 text-teal-800 border-teal-200 dark:bg-teal-950/60 dark:text-teal-300',
-    Icon: Ship,
-  },
-} as const
+function KindChip({ category, overlay }: { category: MaintenanceCategory; overlay?: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide ${overlay ? 'shadow-sm' : ''}`}
+      style={{ backgroundColor: overlay ? '#ffffff' : `${category.tint}1A`, color: category.tint, borderColor: `${category.tint}40` }}
+    >
+      <MaintCategoryIcon icon={category.icon} size={11} /> {maintCategoryName(category)}
+    </span>
+  )
+}
 
 function approvalBadgeClass(status: string) {
   if (status === 'approved') return 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300'
@@ -91,10 +83,14 @@ function vendorBadgeLabel(s: AdminMaintShopApproval): string {
 }
 
 const shopId =(s?: AdminMaintShopApproval | null): string => (s ? s._id || s.id || '' : '')
+/** The vendor's name in the console's language (Arabic when the vendor gave one). */
+const shopName = (s?: { nameEn?: string; nameAr?: string } | null): string => (s ? (isPortalArabic() && s.nameAr?.trim()) || s.nameEn || '' : '')
 
 export default function AdminMaintShopApprovals() {
   const [tab, setTab] = useState<string>('pending')
-  const [serviceType, setServiceType] = useState<ServiceTypeKey>('')
+  const [serviceType, setServiceType] = useState<string>('')
+  const { all: categories } = useMaintCategories()
+  const categoriesOf = (s: AdminMaintShopApproval) => shopCategoryKeys(s).map((k) => maintCategoryOf(k, categories))
   const [shops, setShops] = useState<AdminMaintShopApproval[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
@@ -113,14 +109,23 @@ export default function AdminMaintShopApprovals() {
     setLoading(true)
     setError(null)
     try {
-      // 100, the API's cap — without it the queue served its default of 20.
-      const res = await adminApi.listMaintShopApprovals({
-        limit: 100,
-        ...(tab ? { approvalStatus: tab } : {}),
-        ...(serviceType ? { serviceType: serviceType as 'maintenance' | 'boat_ramp' } : {}),
-      })
-      setShops(res.data?.shops || [])
-      setCounts(res.data?.statusCounts || {})
+      // 100 a page, the API's cap — without a limit the queue served its
+      // default of 20, and one page of 100 still dropped the 101st vendor.
+      const all: AdminMaintShopApproval[] = []
+      let statusCounts: Record<string, number> = {}
+      for (let page = 1; page <= 50; page++) {
+        const res = await adminApi.listMaintShopApprovals({
+          limit: 100,
+          page,
+          ...(tab ? { approvalStatus: tab } : {}),
+          ...(serviceType ? { serviceType } : {}),
+        })
+        all.push(...(res.data?.shops || []))
+        statusCounts = res.data?.statusCounts || {}
+        if (!res.data?.shops?.length || all.length >= (res.data?.total ?? 0)) break
+      }
+      setShops(all)
+      setCounts(statusCounts)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load maintenance vendors')
     } finally {
@@ -146,27 +151,39 @@ export default function AdminMaintShopApprovals() {
     }
   }
 
-  const doApprove = (shop: AdminMaintShopApproval) => {
+  const doApprove = async (shop: AdminMaintShopApproval) => {
     const id = shopId(shop)
-    if (!id) return
+    if (!id || busyId) return
     // The server refuses an incomplete shop too; checking here turns that 400
     // into a sentence naming what is missing, before the round trip.
     if (shop.completeness && !shop.completeness.isComplete) {
       toast(translatePortalText(`Cannot approve: ${formatPortalNumber(shop.completeness.criticalCount)} critical requirements are missing.`), 'warn')
       return
     }
-    act(shop, () => adminApi.approveMaintShop(id), `"${shop.nameEn}" approved and published live! ✅`)
+    // It publishes a draft its owner never submitted, and one with open
+    // warnings, without a word — so say so before the click lands.
+    const warningItems = shop.completeness?.missingItems?.filter((it) => it.severity !== 'critical') ?? []
+    const warnings: string[] = []
+    if ((shop.approvalStatus || 'draft') === 'draft') warnings.push(translatePortalText('This vendor is still a draft — the owner has not submitted it for review.'))
+    if (warningItems.length) warnings.push(translatePortalText(`Open: ${warningItems.map((it) => it.title).join(', ')}.`))
+    const ok = await confirm({
+      title: `Approve and publish "${shopName(shop)}"?`,
+      body: [...warnings, translatePortalText('It goes live in the catalogue and takes bookings straight away.')].join(' '),
+      confirmLabel: warnings.length ? 'Publish anyway' : 'Approve & publish',
+      danger: warnings.length > 0,
+    })
+    if (ok) act(shop, () => adminApi.approveMaintShop(id), `"${shopName(shop)}" approved and published live! ✅`)
   }
 
   const doReject = () => {
-    if (!rejecting) return
+    if (!rejecting || busyId) return
     const id = shopId(rejecting)
     if (!id) { toast(translatePortalText('Invalid vendor ID'), 'warn'); return }
     if (reason.trim().length < 3) {
       toast(translatePortalText('Please provide a rejection / change request reason (min 3 characters)'), 'warn')
       return
     }
-    act(rejecting, () => adminApi.rejectMaintShop(id, reason.trim()), `"${rejecting.nameEn}" marked as rejected`, 'warn')
+    act(rejecting, () => adminApi.rejectMaintShop(id, reason.trim()), `"${shopName(rejecting)}" marked as rejected`, 'warn')
   }
 
   const filterCfg: TableFiltersConfig<AdminMaintShopApproval> = useMemo(() => ({
@@ -256,8 +273,7 @@ export default function AdminMaintShopApprovals() {
 
       <div className="mb-6 flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">{translatePortalText("Vendor type")}</span>
-        {SERVICE_TYPES.map((s) => {
-          const Icon = s.icon
+        {[{ key: '', label: translatePortalText('All types'), icon: undefined as string | undefined }, ...categories.map((c) => ({ key: c.key, label: maintCategoryName(c), icon: c.icon }))].map((s) => {
           const active = serviceType === s.key
           return (
             <button
@@ -269,7 +285,7 @@ export default function AdminMaintShopApprovals() {
                   : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
               }`}
             >
-              <Icon size={13} /> {translatePortalText(s.label)}
+              {s.icon ? <MaintCategoryIcon icon={s.icon} size={13} /> : <Sliders size={13} />} {s.label}
             </button>
           )
         })}
@@ -310,8 +326,7 @@ export default function AdminMaintShopApprovals() {
             const criticalMissing = completeness?.missingItems?.filter((it) => it.severity === 'critical') || []
             const isBusy = busyId === id
             const cover = s.images?.[0] || s.imagesCategorized?.[0]?.url
-            const kind = SERVICE_TYPE_META[serviceTypeOf(s)]
-            const KindIcon = kind.Icon
+            const kinds = categoriesOf(s)
 
             return (
               <motion.div
@@ -326,7 +341,7 @@ export default function AdminMaintShopApprovals() {
                 <div>
                   <div className="relative h-44 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                     {cover ? (
-                      <img src={fileUrl(cover)} alt={s.nameEn} className="h-full w-full object-cover" />
+                      <img src={fileUrl(cover)} alt={shopName(s)} className="h-full w-full object-cover" />
                     ) : (
                       <div className="grid h-full w-full place-items-center bg-gradient-to-br from-violet-950 to-deep-950 text-white">
                         <Camera size={34} className="opacity-40" />
@@ -337,8 +352,8 @@ export default function AdminMaintShopApprovals() {
 
                     {/* The vendor kind sits opposite the status, because it is
                         the thing this queue exists to let an admin tell apart. */}
-                    <span className={`absolute start-3 top-3 inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide shadow-sm ${kind.chip}`}>
-                      <KindIcon size={11} /> {translatePortalText(kind.label)}
+                    <span className="absolute start-3 top-3 flex flex-wrap gap-1">
+                      {kinds.map((k) => <KindChip key={k.key} category={k} overlay />)}
                     </span>
 
                     <span className={`absolute end-3 top-3 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide shadow-sm ${approvalBadgeClass(status)}`}>
@@ -346,8 +361,8 @@ export default function AdminMaintShopApprovals() {
                     </span>
 
                     <div className="absolute bottom-2.5 start-3 end-3 text-white">
-                      <h3 className="font-display text-base font-extrabold leading-tight drop-shadow-sm truncate">{s.nameEn}</h3>
-                      {s.nameAr && <p className="text-xs text-violet-200 font-medium truncate" dir="rtl">{s.nameAr}</p>}
+                      <h3 className="font-display text-base font-extrabold leading-tight drop-shadow-sm truncate">{shopName(s)}</h3>
+                      {s.nameAr && !isPortalArabic() && <p className="text-xs text-violet-200 font-medium truncate" dir="rtl">{s.nameAr}</p>}
                     </div>
                   </div>
 
@@ -427,7 +442,7 @@ export default function AdminMaintShopApprovals() {
                     {status !== 'approved' && (
                       <button
                         disabled={isBusy || (!!completeness && !completeness.isComplete)}
-                        onClick={() => doApprove(s)}
+                        onClick={() => void doApprove(s)}
                         title={translatePortalText(completeness && !completeness.isComplete ? 'Cannot approve: critical items missing' : 'Approve and publish vendor')}
                         className={`btn-primary !py-1.5 !px-3 !text-xs font-extrabold inline-flex items-center gap-1 shadow-sm ${
                           completeness && !completeness.isComplete
@@ -446,26 +461,30 @@ export default function AdminMaintShopApprovals() {
       )}
 
       {/* Inspect */}
-      <Modal open={!!detail} onClose={() => setDetail(null)} title={detail ? `${detail.nameEn}` : ''}>
+      <Modal open={!!detail} onClose={() => setDetail(null)} title={detail ? shopName(detail) : ''}>
         {detail && (() => {
-          const kind = SERVICE_TYPE_META[serviceTypeOf(detail)]
-          const KindIcon = kind.Icon
+          const kinds = categoriesOf(detail)
+          // Extra details the admin defined for these categories, as filled in.
+          const details = kinds.flatMap((k) => k.fields
+            .filter((f) => detail.categoryDetails?.[k.key]?.[f.key] !== undefined)
+            .map((f) => {
+              const v = detail.categoryDetails![k.key][f.key]
+              return [maintFieldLabel(f), typeof v === 'boolean' ? translatePortalText(v ? 'Yes' : 'No') : typeof v === 'number' ? formatPortalNumber(v) : String(v)] as [string, string]
+            }))
           return (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2">
-                <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide ${kind.chip}`}>
-                  <KindIcon size={11} /> {translatePortalText(kind.label)}
-                </span>
+                {kinds.map((k) => <KindChip key={k.key} category={k} />)}
                 <span className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide ${approvalBadgeClass(detail.approvalStatus || 'draft')}`}>
                   {vendorBadgeLabel(detail)}
                 </span>
               </div>
 
-              {!!detail.descriptionEn && <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">{detail.descriptionEn}</p>}
+              {!!(detail.descriptionEn || detail.descriptionAr) && <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300" dir="auto">{(isPortalArabic() && detail.descriptionAr?.trim()) || detail.descriptionEn || detail.descriptionAr}</p>}
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 {([
-                  ['Owner', detail.provider?.business?.businessName || detail.provider?.name],
+                  ['Owner', businessNameOf(detail.provider?.business) || detail.provider?.name],
                   ['Owner email', detail.provider?.email],
                   ['City', detail.city],
                   ['Region', detail.region],
@@ -473,8 +492,8 @@ export default function AdminMaintShopApprovals() {
                   ['Contact', detail.contactNumber],
                   ['Email', detail.email],
                   ['Website', detail.website],
-                  ['Hourly rate', detail.hourlyRateSar != null ? `SAR ${detail.hourlyRateSar}` : undefined],
-                  ['Inspection fee', detail.inspectionFeeSar != null ? `SAR ${detail.inspectionFeeSar}` : undefined],
+                  ['Hourly rate', detail.hourlyRateSar != null ? money(detail.hourlyRateSar) : undefined],
+                  ['Inspection fee', detail.inspectionFeeSar != null ? money(detail.inspectionFeeSar) : undefined],
                   ['Coordinates', detail.latitude && detail.longitude ? `${formatPortalNumber(detail.latitude, { minimumFractionDigits: 5, maximumFractionDigits: 5 })}, ${formatPortalNumber(detail.longitude, { minimumFractionDigits: 5, maximumFractionDigits: 5 })}` : undefined],
                 ] as [string, string | undefined][])
                   .filter(([, v]) => !!v)
@@ -486,16 +505,28 @@ export default function AdminMaintShopApprovals() {
                   ))}
               </div>
 
+              {details.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  {details.map(([label, value]) => (
+                    <div key={label} className="rounded-xl border border-violet-100 bg-violet-50/50 p-2.5 dark:border-violet-900/50 dark:bg-violet-950/20">
+                      <p className="text-[9.5px] font-bold uppercase tracking-wide text-slate-400">{label}</p>
+                      <p className="mt-0.5 font-bold text-deep-900 dark:text-white break-words">{value}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* A boat ramp holds no trades — the field is a workshop's, and an
-                  empty list there is expected rather than a gap to chase. */}
-              {serviceTypeOf(detail) === 'maintenance' && (
+                  empty list there is expected rather than a gap to chase. Shown
+                  when any of the vendor's categories has trades. */}
+              {kinds.some((k) => k.features.trades) && (
                 <div>
                   <p className="label mb-1.5">{translatePortalText("Trades offered")}</p>
                   {detail.serviceCategories?.length ? (
                     <div className="flex flex-wrap gap-1.5">
                       {detail.serviceCategories.map((c) => (
                         <span key={c} className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                          {c.replace(/_/g, ' ')}
+                          {translatePortalText(c.replace(/_/g, ' '))}
                         </span>
                       ))}
                     </div>
@@ -546,7 +577,7 @@ export default function AdminMaintShopApprovals() {
       </Modal>
 
       {/* Reject */}
-      <Modal open={!!rejecting} onClose={() => setRejecting(null)} title={translatePortalText(`Reject vendor: "${rejecting?.nameEn || ''}"`)}>
+      <Modal open={!!rejecting} onClose={() => setRejecting(null)} title={translatePortalText(`Reject vendor: "${shopName(rejecting)}"`)}>
         <div className="space-y-4">
           <p className="text-xs text-slate-600 leading-relaxed">
             {translatePortalText("\n            Explain what the vendor must fix before they can be approved and published. This reason is shown to them in their portal.\n          ")}</p>
@@ -554,14 +585,20 @@ export default function AdminMaintShopApprovals() {
             <label className="label">{translatePortalText("Rejection / Change Request Reason *")}</label>
             <textarea
               value={reason}
+              dir="auto"
               onChange={(e) => setReason(e.target.value)}
               placeholder={translatePortalText("e.g. Set the workshop's map pin to its real location, add at least one technician on duty, and publish an hourly rate.")}
               className="input min-h-[100px] text-xs"
             />
           </div>
+          {rejecting?.approvalStatus === 'approved' && (
+            <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+              {translatePortalText("This vendor is live. Rejecting it unpublishes it from the catalogue straight away.")}
+            </p>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <button className="btn-ghost" onClick={() => setRejecting(null)}>{translatePortalText("Cancel")}</button>
-            <button className="btn-primary !bg-rose-600 hover:!bg-rose-700" onClick={doReject} disabled={!!busyId}>
+            <button className="btn-primary !bg-rose-600 hover:!bg-rose-700 disabled:opacity-60" onClick={doReject} disabled={!!busyId || reason.trim().length < 3}>
               <X size={14} /> {translatePortalText(" Confirm rejection\n            ")}</button>
           </div>
         </div>

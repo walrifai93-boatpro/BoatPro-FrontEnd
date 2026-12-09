@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { maintenanceShopApi, type ApiMaintenanceShop } from '../../api';
 import { Modal } from '../../ui';
-import { formatPortalNumber, formatPortalPercent, localizedField, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
+import { formatPortalNumber, formatPortalPercent, localizedField, serverText, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
 import { maintToast } from '../maintUi'
 
 export interface MissingDetailItem {
@@ -349,7 +349,7 @@ export default function MaintStatusBanner({
                 onClick={() => handleQuickFix(item)}
                 className="group inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-white/90 dark:bg-slate-900/90 px-3 py-1.5 text-xs font-semibold text-amber-950 dark:text-amber-100 shadow-xs hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950 transition"
               >
-                <span>{translatePortalText("FIX:")} {translatePortalText(item.title)}</span>
+                <span>{translatePortalText("FIX:")} {serverText(item, 'title')}</span>
                 <ChevronRight size={13} className="text-amber-600 group-hover:translate-x-0.5 transition-transform rtl:rotate-180 rtl:group-hover:-translate-x-0.5" />
               </button>
             ))}
@@ -428,7 +428,7 @@ export default function MaintStatusBanner({
                       </span>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-slate-900 dark:text-white">{translatePortalText(item.title)}</span>
+                          <span className="font-bold text-sm text-slate-900 dark:text-white">{serverText(item, 'title')}</span>
                           <span
                             className={`rounded-full px-2 py-0.2 text-[10px] font-black uppercase ${
                               item.severity === 'critical'
@@ -439,14 +439,14 @@ export default function MaintStatusBanner({
                             {translatePortalText(item.severity)}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">{translatePortalText(item.description)}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">{serverText(item, 'description')}</p>
                       </div>
                     </div>
                     <button
                       onClick={() => handleQuickFix(item)}
                       className="shrink-0 rounded-lg bg-sand dark:bg-slate-800 hover:bg-ocean-100 dark:hover:bg-ocean-950 text-ocean-700 dark:text-ocean-300 px-3 py-1.5 text-xs font-bold transition flex items-center gap-1"
                     >
-                      {translatePortalText(item.actionLabel)} <ChevronRight size={12} className="rtl:rotate-180" />
+                      {serverText(item, 'actionLabel')} <ChevronRight size={12} className="rtl:rotate-180" />
                     </button>
                   </div>
                 ))}

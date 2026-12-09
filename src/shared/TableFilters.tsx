@@ -469,7 +469,7 @@ export function TableToolbar<T>({
             <SlidersHorizontal size={13} />
             {translatePortalText('Filters')}
             {filterCount > 0 && (
-              <span className="rounded-full bg-white/25 px-1.5 py-0.5 text-[10px] leading-none">{filterCount}</span>
+              <span className="rounded-full bg-white/25 px-1.5 py-0.5 text-[10px] leading-none">{formatPortalNumber(filterCount)}</span>
             )}
           </button>
         )}
@@ -542,7 +542,7 @@ export function TableToolbar<T>({
                       aria-label={`${translatePortalText(def.label)} ${translatePortalText('from')}`}
                       className="input !py-1.5 !text-[12px]"
                     />
-                    <span className="shrink-0 text-slate-300">→</span>
+                    <span className="shrink-0 text-slate-300">{isPortalArabic() ? '←' : '→'}</span>
                     <input
                       type="date"
                       value={to}

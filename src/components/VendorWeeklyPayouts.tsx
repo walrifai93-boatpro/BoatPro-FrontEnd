@@ -193,7 +193,7 @@ export function VendorWeeklyPayouts({ title = 'Weekly Payouts & Bank Transfer Re
                         {p.periodStart && p.periodEnd ? (
                           <span>{p.periodStart} <span className="text-slate-400 font-normal">→</span> {p.periodEnd}</span>
                         ) : (
-                          <span>{translatePortalText("Week ")}{formatPortalNumber(p.month)}/{formatPortalNumber(p.year)}</span>
+                          <span>{translatePortalText("Week ")}{formatPortalNumber(p.month)}/{formatPortalNumber(p.year, { useGrouping: false })}</span>
                         )}
                         {p.transactionCount ? (
                           <span className="block text-[10px] font-normal text-slate-400">

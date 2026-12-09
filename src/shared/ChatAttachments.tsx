@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react'
 import { Paperclip, BarChart3, X, Send, Loader2 } from 'lucide-react'
 import { chatApi, type ApiMessage } from '../api'
 import { toast, Spinner } from '../ui'
-import { formatPortalNumber, translatePortalText } from '../i18n/runtime'
+import { formatPortalNumber, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 
 
 /**
@@ -57,7 +57,11 @@ export function ChatAttachments({
       exactly the slow connection where that matters most.
     */
     if (file.size > MAX_BYTES) {
-      toast(translatePortalText(`${file.name} is ${formatPortalNumber(file.size / 1024 / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB — the limit is ${formatPortalNumber(15)} MB`), 'warn')
+      toast(translatePortalTemplate('{{name}} is {{size}} MB — the limit is {{limit}} MB', {
+        name: file.name,
+        size: formatPortalNumber(file.size / 1024 / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+        limit: 15,
+      }), 'warn')
       return
     }
 
@@ -247,7 +251,7 @@ function ShareReportDialog({
             */}
             <p className="text-[11px] text-slate-400">
               {subject
-                ? translatePortalText(`About ${subject.name} — only their ${subject.vertical} data.`)
+                ? translatePortalTemplate('About {{name}} — only their {{vertical}} data.', { name: subject.name, vertical: translatePortalText(subject.vertical) })
                 : translatePortalText('Runs on the server under your own account, so it only ever contains your data.')}
             </p>
           </div>

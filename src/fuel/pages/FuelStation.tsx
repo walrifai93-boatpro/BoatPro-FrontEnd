@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react'
+import { businessNameOf } from '../../utils/localizedName'
 import { DEFAULT_COORDS } from '../../shared/geoDefaults'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { useLocation } from 'react-router-dom'
@@ -16,13 +17,17 @@ import { FuelHeader, FBadge, Metric } from '../fuelUi'
 import { confirmAndRun } from '../../async'
 import BrandLogoManager from '../../components/BrandLogoManager'
 import VendorLogoBadge from '../../components/VendorLogoBadge'
+import { BilingualNote } from '../../components/BilingualNote'
+import { useBilingualPair } from '../../hooks/useBilingualPair'
 import { useLimitAwareAction } from '../../shared/packageLimit'
-import { formatPortalNumber, localizedField, portalLocale, translatePortalText } from '../../i18n/runtime'
+import { canonicalField, formatPortalNumber, localizedField, portalLocale, translatePortalText } from '../../i18n/runtime'
 
 
 // Same gallery sections offered in the registration wizard, so photos taken
 // there and photos added later on this page live in one consistent layout.
-const PHOTO_CATEGORIES = ['cover', 'logo', 'fuel_pumps', 'storage_area', 'delivery_vehicle', 'office', 'safety_equipment']
+// No 'delivery_vehicle' section: fuel is served at the station only. Its label
+// stays below so photos filed there before still show a heading.
+const PHOTO_CATEGORIES = ['cover', 'logo', 'fuel_pumps', 'storage_area', 'office', 'safety_equipment']
 const PHOTO_CATEGORY_LABELS: Record<string, string> = {
   cover: 'Cover', logo: 'Logo', fuel_pumps: 'Fuel pumps', storage_area: 'Storage area',
   delivery_vehicle: 'Delivery vehicle', office: 'Office', safety_equipment: 'Safety equipment',
@@ -42,12 +47,8 @@ interface StationDraft {
   region: string
   latitude: number
   longitude: number
-  delivery: boolean
-  deliveryFeeSar: number
-  emergencyDeliveryFeeSar: number
   open24h: boolean
   hours: { label: string; hours: string }[]
-  serviceRadius: string
   emergencyEmail: string
   emergencyProceduresText: string
 }
@@ -60,7 +61,6 @@ export default function FuelStation() {
     () => fuelApi.station(currentStationId && !isAllStations ? { stationId: currentStationId } : undefined).then(r => r.data),
     [currentStationId, isAllStations],
   )
-  const fleetRes = useFuelResource(() => fuelApi.vehicles().then(r => r.data.vehicles), [])
   const overviewRes = useFuelResource(
     () => (isAllStations ? fuelApi.stationsOverview().then(r => r.data) : Promise.resolve(null)),
     [isAllStations],
@@ -175,14 +175,14 @@ export default function FuelStation() {
     region: '',
     latitude: DEFAULT_COORDS.latitude,
     longitude: DEFAULT_COORDS.longitude,
-    delivery: false,
-    deliveryFeeSar: 0,
-    emergencyDeliveryFeeSar: 0,
     open24h: false,
     hours: [],
-    serviceRadius: '25 nm service radius',
     emergencyEmail: '',
     emergencyProceduresText: '',
+  })
+  const stationNamePair = useBilingualPair({
+    en: draft.name, ar: draft.nameAr, kind: 'name',
+    setEn: (v) => setDraft(d => ({ ...d, name: v })), setAr: (v) => setDraft(d => ({ ...d, nameAr: v })),
   })
 
   // New License Form
@@ -213,8 +213,6 @@ export default function FuelStation() {
     city: localizedField<string>(station, 'city', station?.city) ?? '',
     latitude: station?.latitude ?? DEFAULT_COORDS.latitude,
     longitude: station?.longitude ?? DEFAULT_COORDS.longitude,
-    delivery: station?.delivery ?? false,
-    deliveryFeeSar: station?.deliveryFeeSar ?? 0,
     open24h: station?.open24h ?? false,
   }), [station])
 
@@ -248,7 +246,8 @@ export default function FuelStation() {
     if (!station) return
     setEditTab(tab)
     setDraft({
-      name: station.name || '',
+      // The author's own name, not the copy the API translated into the reader's language.
+      name: (canonicalField<string>(station, 'name') as string | undefined) || '',
       nameAr: station.nameAr || '',
       tagline: station.tagline || '',
       stationType: station.stationType || 'Marine Fuel Station',
@@ -261,14 +260,10 @@ export default function FuelStation() {
       region: station.region || '',
       latitude: station.latitude ?? DEFAULT_COORDS.latitude,
       longitude: station.longitude ?? DEFAULT_COORDS.longitude,
-      delivery: station.delivery ?? false,
-      deliveryFeeSar: station.deliveryFeeSar ?? 0,
-      emergencyDeliveryFeeSar: station.emergencyDeliveryFeeSar ?? 0,
       open24h: station.open24h ?? false,
       hours: station.hours ? station.hours.map(h => ({ ...h })) : [],
-      serviceRadius: station.serviceRadius || '25 nm service radius',
       emergencyEmail: station.emergencyEmail || '',
-      emergencyProceduresText: station.emergencyProceduresText || '',
+      emergencyProceduresText: (canonicalField<string>(station, 'emergencyProceduresText') as string | undefined) || '',
     })
     setEditOpen(true)
   }
@@ -295,12 +290,8 @@ export default function FuelStation() {
         region: draft.region.trim() || undefined,
         latitude: draft.latitude,
         longitude: draft.longitude,
-        delivery: draft.delivery,
-        deliveryFeeSar: Number(draft.deliveryFeeSar) || 0,
-        emergencyDeliveryFeeSar: Number(draft.emergencyDeliveryFeeSar) || 0,
         open24h: draft.open24h,
         hours: draft.hours,
-        serviceRadius: draft.serviceRadius.trim() || undefined,
         emergencyEmail: draft.emergencyEmail.trim() || undefined,
         emergencyProceduresText: draft.emergencyProceduresText.trim() || undefined,
       },
@@ -541,7 +532,7 @@ export default function FuelStation() {
               )}
               {stations.map((st) => (
                 <option key={st.id} value={st.id} className="text-deep-900 font-bold">
-                  {st.approvalStatus === 'pending' ? translatePortalText("⏳ [Pending Approval] ") : st.approvalStatus === 'rejected' ? translatePortalText("❌ [Rejected] ") : translatePortalText("📍 ")}
+                  {st.approvalStatus === 'pending' ? translatePortalText("⏳ [Pending Approval] ") : st.approvalStatus === 'rejected' ? translatePortalText("❌ [Rejected] ") : st.isActive === false ? translatePortalText("⏸ [Closed] ") : translatePortalText("📍 ")}
                   {st.name} {st.city ? `(${st.city})` : translatePortalText("")}
                 </option>
               ))}
@@ -720,10 +711,10 @@ export default function FuelStation() {
             ))}
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2.5">
-            <Metric icon="🚤" label={translatePortalText("Delivery Fee")} value={station.deliveryFeeSar ? `${station.currency || 'SAR'} ${formatPortalNumber(station.deliveryFeeSar)}` : translatePortalText("Free / Included")} />
+            <Metric icon="⚓" label={translatePortalText("Fuel service")} value={translatePortalText("At the fuel dock")} />
             <Metric icon="⭐" label={translatePortalText("Public Rating")} value={res.data?.stats?.rating ? `${res.data.stats.rating.toFixed(1)} (${formatPortalNumber(res.data.stats.ratingCount)})` : translatePortalText("New Station")} />
             <Metric icon="⛽" label={translatePortalText("Active Pumps & Tanks")} value={`${formatPortalNumber(res.data?.stats?.pumps || 0)} ${translatePortalText("Pumps")} · ${formatPortalNumber(res.data?.stats?.tanks || 0)} ${translatePortalText("Tanks")}`} />
-            <Metric icon="🚦" label={translatePortalText("Delivery Support")} value={translatePortalText(station.delivery ? "Barge & Mobile" : "Dockside Only")} />
+            <Metric icon="📻" label={translatePortalText("VHF Channel")} value={station.vhfChannel || translatePortalText("—")} />
           </div>
         </Section>
       </div>
@@ -789,7 +780,7 @@ export default function FuelStation() {
               <p className="text-xs font-bold text-deep-900 dark:text-white">
                 {station.logo || station.imagesCategorized?.find(i => i.category === 'logo')?.url ? translatePortalText("Brand Logo Active ✨") : translatePortalText("No Brand Logo Uploaded Yet")}
               </p>
-              <p className="text-[11px] text-slate-400 mt-0.5">{translatePortalText("Upload a transparent logo (.png/.webp) for recognition across boat delivery maps.")}</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">{translatePortalText("Upload a transparent logo (.png/.webp) so boaters recognise your station on the map.")}</p>
             </div>
           </div>
         </Section>
@@ -936,7 +927,7 @@ export default function FuelStation() {
                 editTab === 'hours' ? 'bg-white shadow-xs text-amber-900 border border-slate-100' : 'text-slate-500 hover:text-deep-900'
               }`}
             >
-              <span>⏱️</span>{translatePortalText(" Operations & Delivery")}</button>
+              <span>⏱️</span>{translatePortalText(" Operations")}</button>
           </div>
 
           {/* TAB 1: General & Contact */}
@@ -951,7 +942,9 @@ export default function FuelStation() {
                     placeholder={translatePortalText("e.g. Marina East Fuel Dock")}
                     value={draft.name}
                     onChange={e => setDraft({ ...draft, name: e.target.value })}
+                    onBlur={stationNamePair.en.onBlur}
                   />
+                  <BilingualNote field={stationNamePair.en} />
                 </div>
                 <div>
                   <label className="label">{translatePortalText("Arabic Station Name (الاسم بالعربي)")}</label>
@@ -962,7 +955,9 @@ export default function FuelStation() {
                     placeholder="مثال: محطة وقود مارينا الشرقية"
                     value={draft.nameAr}
                     onChange={e => setDraft({ ...draft, nameAr: e.target.value })}
+                    onBlur={stationNamePair.ar.onBlur}
                   />
+                  <BilingualNote field={stationNamePair.ar} />
                 </div>
                 <div>
                   <label className="label">{translatePortalText("Station Type")}</label>
@@ -970,7 +965,6 @@ export default function FuelStation() {
                     <option value="Marine Fuel Station">{translatePortalText("Marine Fuel Station")}</option>
                     <option value="Floating Fuel Barge">{translatePortalText("Floating Fuel Barge")}</option>
                     <option value="Dockside Fuel Pier">{translatePortalText("Dockside Fuel Pier")}</option>
-                    <option value="Mobile Fuel Fleet">{translatePortalText("Mobile Fuel Fleet")}</option>
                     <option value="Harbor Depot">{translatePortalText("Harbor Depot")}</option>
                   </select>
                 </div>
@@ -989,7 +983,7 @@ export default function FuelStation() {
                   <input
                     id="tagline"
                     className="input"
-                    placeholder={translatePortalText("e.g. High-speed commercial diesel & marine gas dispensing with 25nm mobile barge coverage")}
+                    placeholder={translatePortalText("e.g. High-speed commercial diesel & marine gas dispensing at our fuel dock")}
                     value={draft.tagline}
                     onChange={e => setDraft({ ...draft, tagline: e.target.value })}
                   />
@@ -1095,7 +1089,7 @@ export default function FuelStation() {
             </div>
           )}
 
-          {/* TAB 3: Operations & Delivery */}
+          {/* TAB 3: Operations */}
           {editTab === 'hours' && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1107,13 +1101,6 @@ export default function FuelStation() {
                   <Toggle on={draft.open24h} onChange={(v) => setDraft({ ...draft, open24h: v })} />
                 </div>
 
-                <div className="rounded-2xl border border-slate-100 bg-sand/40 p-3.5 flex items-center justify-between">
-                  <div>
-                    <p className="text-xs font-extrabold text-deep-900">{translatePortalText("Mobile & Barge Delivery")}</p>
-                    <p className="text-[11px] text-slate-400">{translatePortalText("Supports off-dock dispatch orders")}</p>
-                  </div>
-                  <Toggle on={draft.delivery} onChange={(v) => setDraft({ ...draft, delivery: v })} />
-                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1125,44 +1112,6 @@ export default function FuelStation() {
                     placeholder={translatePortalText("e.g. Ch 16, Ch 68, Ch 09")}
                     value={draft.vhf}
                     onChange={e => setDraft({ ...draft, vhf: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="label">{translatePortalText("Service Coverage Radius")}</label>
-                  <input
-                    id="radius"
-                    className="input"
-                    placeholder={translatePortalText("e.g. 25 nm service radius")}
-                    value={draft.serviceRadius}
-                    onChange={e => setDraft({ ...draft, serviceRadius: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="label">{translatePortalText("Standard Delivery Fee (")}{station.currency || 'SAR'})</label>
-                  <input
-                    className="input"
-                    type="number"
-                    min="0"
-                    step="1"
-                    placeholder={translatePortalText("0 for free delivery")}
-                    value={draft.deliveryFeeSar}
-                    onChange={e => setDraft({ ...draft, deliveryFeeSar: parseFloat(e.target.value) || 0 })}
-                  />
-                </div>
-                <div>
-                  <label className="label">{translatePortalText("Emergency Urgent Callout Fee (")}{station.currency || 'SAR'})</label>
-                  <input
-                    id="emergencyDeliveryFee"
-                    className="input"
-                    type="number"
-                    min="0"
-                    step="1"
-                    placeholder={translatePortalText("e.g. 250")}
-                    value={draft.emergencyDeliveryFeeSar}
-                    onChange={e => setDraft({ ...draft, emergencyDeliveryFeeSar: parseFloat(e.target.value) || 0 })}
                   />
                 </div>
               </div>
@@ -1399,7 +1348,7 @@ export default function FuelStation() {
               </div>
               <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-widest text-amber-700">{translatePortalText("Parent Provider Account")}</p>
-                <h3 className="font-display text-xl font-extrabold text-deep-900">{user?.business?.businessName || user?.name || translatePortalText('Fuel Provider')}</h3>
+                <h3 className="font-display text-xl font-extrabold text-deep-900">{businessNameOf(user?.business) || user?.name || translatePortalText('Fuel Provider')}</h3>
                 <p className="text-xs text-slate-500 font-semibold">{user?.email || translatePortalText('Not provided')} · {user?.role === 'fuel_provider' ? translatePortalText("Fuel Provider (Owner Account)") : translatePortalText(user?.role || 'Owner Account')}</p>
               </div>
             </div>

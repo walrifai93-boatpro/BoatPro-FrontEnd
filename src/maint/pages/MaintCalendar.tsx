@@ -219,7 +219,7 @@ export default function MaintCalendar() {
               <ChevronLeft size={16} className="rtl:rotate-180" />
             </button>
             <span className="min-w-[140px] text-center font-display text-sm font-extrabold text-deep-900">
-              {monthLabel} {formatPortalNumber(year)}
+              {monthLabel} {formatPortalNumber(year, { useGrouping: false })}
             </span>
             <button className="btn-ghost !px-2" onClick={() => step(1)} aria-label={translatePortalText("Next month")}>
               <ChevronRight size={16} className="rtl:rotate-180" />
@@ -354,7 +354,7 @@ export default function MaintCalendar() {
 
       {!loading && eventTotal === 0 && (
         <p className="text-center text-xs text-slate-400">
-          {translatePortalText("Nothing is scheduled in")} {monthLabel} {formatPortalNumber(year)}.
+          {translatePortalText("Nothing is scheduled in")} {monthLabel} {formatPortalNumber(year, { useGrouping: false })}.
         </p>
       )}
 

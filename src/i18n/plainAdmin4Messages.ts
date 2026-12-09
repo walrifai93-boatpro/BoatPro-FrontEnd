@@ -1,0 +1,85 @@
+/**
+ * Arabic for the plain-language rewrite of the admin engage, outreach, intel, market, taxonomy, support and shell
+ * (2026-10-26): English reworded so non-technical people can read it. Keys are
+ * the new English exactly as written in the source. Registered fill-only in
+ * runtime.ts.
+ */
+export const PLAIN_ADMIN_4_ARABIC_MESSAGES: Record<string, string> = {
+  // ── Admin shell: navigation and header ──
+  'Security & Sign-in': 'الأمان وتسجيل الدخول',
+  'Activity Log': 'سجل النشاط',
+  'ID & Document Checks': 'التحقق من الهوية والمستندات',
+  'Customer List': 'قائمة العملاء',
+  'Boat & Trip Categories': 'فئات القوارب والرحلات',
+  'Pay Providers': 'الدفع للمزودين',
+  '{{count}} people online now': 'المتصلون الآن: {{count}}',
+  'Server running for {{time}}': 'الخادم يعمل منذ {{time}}',
+  '{{count}} waiting for approval': 'بانتظار الموافقة: {{count}}',
+  'Connecting to the server…': 'جارٍ الاتصال بالخادم…',
+  'Search people by name, email or ID…': 'ابحث عن الأشخاص بالاسم أو البريد الإلكتروني أو المعرّف…',
+  'Show as cards': 'عرض كبطاقات',
+  'Show as a table': 'عرض كجدول',
+
+  // ── Shared document labels ──
+  'Iqama (residence permit)': 'الإقامة (تصريح الإقامة)',
+  'Yes — certificate required': 'نعم — الشهادة مطلوبة',
+  'Not asked — certificate still required': 'لم يُسأل — الشهادة لا تزال مطلوبة',
+
+  // ── Testing tools ──
+  'Provider web portal': 'بوابة المزودين على الويب',
+  'Commercial registration (CR) number, website and marine radio (VHF) channel': 'رقم السجل التجاري والموقع الإلكتروني وقناة الراديو البحري (VHF)',
+  'How they pay BoatPro (commission or package) and which package': 'طريقة الدفع لـ BoatPro (عمولة أو باقة) والباقة المختارة',
+  'Testers using a test version of the apps or portal will see a "Fake fill" button on provider signup and registration forms. The live apps and portal that real providers use never show it, whatever this switch says.': 'سيرى المختبرون الذين يستخدمون نسخة تجريبية من التطبيقات أو البوابة زر "تعبئة تجريبية" في نماذج تسجيل المزودين. أما التطبيقات والبوابة الفعلية التي يستخدمها المزودون الحقيقيون فلا تعرضه أبدًا، مهما كان وضع هذا المفتاح.',
+  'Could not save the change ({{error}}). Please try again.': 'تعذر حفظ التغيير ({{error}}). يُرجى المحاولة مرة أخرى.',
+  'Could not load the testing tools ({{error}}). Please try again.': 'تعذر تحميل أدوات الاختبار ({{error}}). يُرجى المحاولة مرة أخرى.',
+  'Test versions of the apps and portal show the button on signup forms; the live versions real providers use never do.': 'تعرض النسخ التجريبية من التطبيقات والبوابة الزر في نماذج التسجيل، ولا تعرضه أبدًا النسخ الفعلية التي يستخدمها المزودون الحقيقيون.',
+  'Last changed {{date}} by {{name}}.': 'آخر تغيير في {{date}} بواسطة {{name}}.',
+  'Last changed {{date}}.': 'آخر تغيير في {{date}}.',
+
+  // ── Launch mode (Coming soon) ──
+  'Launch Mode': 'وضع الإطلاق',
+  'Run the customer app in "Coming soon" mode before launch': 'تشغيل تطبيق العملاء في وضع "قريبًا" قبل الإطلاق',
+  'Coming soon mode': 'وضع "قريبًا"',
+  'Coming soon mode is on.': 'وضع "قريبًا" مُفعَّل.',
+  'Customers can browse the app but cannot book or pay. Providers and this portal work normally.': 'يمكن للعملاء تصفح التطبيق لكن لا يمكنهم الحجز أو الدفع. يعمل المزودون وهذه البوابة بشكل طبيعي.',
+  'For the run-up to launch. The customer app becomes browse-only: customers can look around, sign up and save favourites, but every booking, checkout and payment is switched off — in the app and on the server. Turn it off to open bookings and payments for everyone.': 'للفترة التي تسبق الإطلاق. يصبح تطبيق العملاء للتصفح فقط: يمكن للعملاء الاستكشاف والتسجيل وحفظ المفضلة، لكن كل الحجوزات وعمليات الدفع متوقفة — في التطبيق وعلى الخادم. أوقفه لفتح الحجز والدفع للجميع.',
+  'Turn on Coming soon mode?': 'تفعيل وضع "قريبًا"؟',
+  'Customers will be able to browse the app, sign up and save favourites, but not book or pay. Every listing shows a "Coming soon" badge and a banner runs across the app. The server refuses customer bookings and payments too. Providers and this portal keep working normally.': 'سيتمكن العملاء من تصفح التطبيق والتسجيل وحفظ المفضلة، لكن دون الحجز أو الدفع. يظهر وسم "قريبًا" على كل إعلان ويظهر شريط في أعلى التطبيق. ويرفض الخادم أيضًا حجوزات العملاء ومدفوعاتهم. يستمر المزودون وهذه البوابة في العمل بشكل طبيعي.',
+  'Turn on': 'تفعيل',
+  'Turn off Coming soon mode?': 'إيقاف وضع "قريبًا"؟',
+  'Bookings and payments open immediately for every customer. The badges, the banner and the demo showcase disappear the next time the app starts or is brought back to the foreground.': 'يُفتح الحجز والدفع فورًا لجميع العملاء. تختفي الأوسمة والشريط والعرض التجريبي عند تشغيل التطبيق في المرة التالية أو عند إعادته إلى الواجهة.',
+  'Turn off': 'إيقاف',
+  'Coming soon mode is on — customers can browse but not book or pay': 'وضع "قريبًا" مُفعَّل — يمكن للعملاء التصفح دون الحجز أو الدفع',
+  'Coming soon mode is off — bookings and payments are open': 'وضع "قريبًا" متوقف — الحجز والدفع متاحان',
+  'Show demo showcase': 'عرض الكتالوج التجريبي',
+  'Also shows a sample catalogue of boats, trips and promo cards so the app does not look empty. The samples are built into the app and are never saved in the database.': 'يعرض أيضًا كتالوجًا نموذجيًا من القوارب والرحلات وبطاقات العروض حتى لا يبدو التطبيق فارغًا. النماذج مدمجة في التطبيق ولا تُحفظ أبدًا في قاعدة البيانات.',
+  'Only available while Coming soon mode is on.': 'متاح فقط أثناء تفعيل وضع "قريبًا".',
+  'Demo showcase is on': 'العرض التجريبي مُفعَّل',
+  'Demo showcase is off': 'العرض التجريبي متوقف',
+  'Banner text': 'نص الشريط',
+  "An optional line shown at the top of the customer app while Coming soon mode is on. Leave it blank to use the app's default text.": 'سطر اختياري يظهر أعلى تطبيق العملاء أثناء تفعيل وضع "قريبًا". اتركه فارغًا لاستخدام النص الافتراضي للتطبيق.',
+  'e.g. BoatPro is launching soon — bookings open shortly': 'مثال: BoatPro تنطلق قريبًا — يُفتح الحجز قريبًا',
+  'Each line can be at most {{count}} characters.': 'يمكن أن يحتوي كل سطر على {{count}} حرفًا كحد أقصى.',
+  'Save banner': 'حفظ الشريط',
+  'Banner text saved': 'تم حفظ نص الشريط',
+  'Could not load launch mode ({{error}}). Please try again.': 'تعذر تحميل وضع الإطلاق ({{error}}). يُرجى المحاولة مرة أخرى.',
+  'Loading launch mode…': 'جارٍ تحميل وضع الإطلاق…',
+  'What customers see': 'ما يراه العملاء',
+  'What stays open': 'ما يبقى متاحًا',
+  'What is blocked': 'ما يتم إيقافه',
+  'A "Coming soon" badge on every boat and trip': 'وسم "قريبًا" على كل قارب ورحلة',
+  'A banner across the top of the app': 'شريط في أعلى التطبيق',
+  'Book and pay buttons replaced by a disabled "Coming soon" state': 'استبدال أزرار الحجز والدفع بحالة "قريبًا" غير قابلة للنقر',
+  'The demo showcase of sample boats, trips and promo cards, if switched on': 'العرض التجريبي للقوارب والرحلات وبطاقات العروض النموذجية، إن كان مُفعَّلًا',
+  'Browsing boats, trips, marinas and services': 'تصفح القوارب والرحلات والمراسي والخدمات',
+  'Sign-up and sign-in': 'إنشاء الحساب وتسجيل الدخول',
+  'Favourites': 'المفضلة',
+  'The provider app and this web portal': 'تطبيق المزودين وبوابة الويب هذه',
+  'Providers adding and editing their listings': 'إضافة المزودين لإعلاناتهم وتعديلها',
+  'Trip and boat bookings': 'حجوزات الرحلات والقوارب',
+  'Berth, fuel and maintenance bookings by customers': 'حجوزات المراسي والوقود والصيانة من قبل العملاء',
+  'Card and Tamara checkout': 'الدفع بالبطاقة وعبر تمارا',
+  'Refused by the server too, so older app versions cannot get through': 'يرفضها الخادم أيضًا، فلا يمكن للإصدارات الأقدم من التطبيق تجاوزها',
+  'The customer app picks up a change the next time it starts or is brought back to the foreground — no deploy or app update needed.': 'يلتقط تطبيق العملاء التغيير عند تشغيله في المرة التالية أو عند إعادته إلى الواجهة — دون الحاجة إلى نشر أو تحديث للتطبيق.',
+  // @@END
+}

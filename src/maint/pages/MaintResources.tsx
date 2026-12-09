@@ -12,7 +12,9 @@ import {
   maintenancePortalApi, maintenanceShopApi, MAINTENANCE_WORKER_PERMISSIONS,
   type MaintenanceTechnician, type MaintenancePart, type MaintenanceWorkerPermission,
   type MaintenanceTool, type MaintenanceSupplier, type MaintenanceServiceCatalogItem,
+  type MaintenanceCategory, type MaintenanceMenuKind,
 } from '../../api'
+import { MaintCategoryIcon, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
 import { avatar } from '../../format'
 import { useAuth } from '../../auth'
 import { useLimitAwareAction, usePackageUsage, UsageMeter } from '../../shared/packageLimit'
@@ -171,6 +173,15 @@ function TechniciansPage() {
       .catch(() => setTechs([]))
   }
 
+  /**
+   * The maintenance categories the shop offers. A worker can be kept to some
+   * of them — a ramp operator to the ramp — so the ramp's capacity counts the
+   * right people. None picked means every category.
+   */
+  const maintCategories = useMaintCategories()
+  const [shopCategories, setShopCategories] = useState<string[]>(['maintenance'])
+  const [techCategories, setTechCategories] = useState<string[]>([])
+
   useEffect(() => {
     loadTechs()
     maintenanceShopApi.mine().then(res => {
@@ -178,6 +189,7 @@ function TechniciansPage() {
       if (Array.isArray(cats) && cats.length) {
         setAvailableRoles(prev => [...new Set([...cats, ...prev])])
       }
+      setShopCategories(shopCategoryKeys(res.data?.shop))
     }).catch(() => {})
   }, [])
 
@@ -408,6 +420,7 @@ function TechniciansPage() {
     setTechForm({ name: '', phone: '', email: '', certs: '', mobile: false })
     setTagDraft([])
     setTagInput('')
+    setTechCategories([])
     const initialRole = availableRoles[0] || 'Inboard Engines'
     setRoleRates({ [initialRole]: DEFAULT_RATE })
     setAddTechOpen(true)
@@ -444,6 +457,7 @@ function TechniciansPage() {
     })
     setTagDraft(t.tags ?? [])
     setTagInput('')
+    setTechCategories(t.serviceCategories ?? [])
     // Fall back to the legacy flat rate for technicians created before per-role rates.
     const existing = t.roles?.length
       ? Object.fromEntries(t.roles.map(r => [r.role, String(r.hourlyRate)]))
@@ -466,6 +480,8 @@ function TechniciansPage() {
       tags: tagDraft,
       certifications: techForm.certs.split(',').map(s => s.trim()).filter(Boolean),
       mobile: techForm.mobile,
+      // Only a shop with more than one category has anything to choose.
+      ...(shopCategories.length > 1 ? { serviceCategories: techCategories } : {}),
     }
     setTechBusy(true)
     try {
@@ -669,6 +685,18 @@ function TechniciansPage() {
                       <div className="rounded-lg bg-sand py-1.5"><p className="font-display text-sm font-extrabold text-deep-900">{formatPortalNumber(t.overtime)}{translatePortalText("h")}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText("OT")}</p></div>
                     </div>
                     <div className="mt-2.5 flex items-center gap-2"><JobProgress pct={t.utilization} /><span className="text-[10px] font-bold text-slate-400">{formatPortalPercent(t.utilization)}</span></div>
+                    {shopCategories.length > 1 && (rawTech?.serviceCategories?.length ?? 0) > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {rawTech!.serviceCategories!.map(key => {
+                          const c = maintCategoryOf(key, maintCategories.all)
+                          return (
+                            <span key={key} className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ backgroundColor: `${c.tint}14`, color: c.tint }}>
+                              <MaintCategoryIcon icon={c.icon} size={10} /> {maintCategoryName(c, true)}
+                            </span>
+                          )
+                        })}
+                      </div>
+                    )}
                     <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-[11px] text-slate-400">
                       <span className="truncate">{t.certs}</span>
                       <div className="flex shrink-0 gap-1.5">
@@ -818,7 +846,10 @@ function TechniciansPage() {
                     </label>
                   ))}
                 </div>
-                <p className="text-xs text-slate-400">{translatePortalText("They'll always be able to see and update their own assigned jobs — granting \"Work Orders\" additionally unlocks the full board (all jobs, reassign, edit costs).")}</p>
+                {/* Matches what the portal enforces: each ticked page is added to
+                    the worker's menu, "My Jobs" is always there, and there is no
+                    permission that opens the full Work Orders board. */}
+                <p className="text-xs text-slate-400">{translatePortalText("Each page you tick is added to their menu. Whatever you tick, they always get \"My Jobs\" — the jobs assigned to them, which they can move through the status steps. The full Work Orders board (every job, assigning technicians, editing costs) stays with the workshop owner.")}</p>
                 <button className="btn-maint w-full !justify-center disabled:opacity-70" disabled={accessBusy} onClick={invite}>{accessBusy ? translatePortalText("Sending invite…") : translatePortalText("Send invite")}</button>
               </>
             ) : accessFor.accountStatus === 'invited' ? (
@@ -1041,6 +1072,36 @@ function TechniciansPage() {
               {translatePortalText("Set on the trade itself, not here, so a technician's trades and their roles can never disagree.")}
             </p>
           </div>
+
+          {shopCategories.length > 1 && (
+            <div>
+              <label className="mb-1.5 block text-xs font-bold uppercase text-slate-400">{translatePortalText("Works in")}</label>
+              <div className="flex flex-wrap gap-1.5">
+                {shopCategories.map(key => {
+                  const c = maintCategoryOf(key, maintCategories.all)
+                  // None picked = every category; shown as all ticked.
+                  const on = techCategories.length === 0 || techCategories.includes(key)
+                  return (
+                    <button key={key} type="button"
+                      onClick={() => setTechCategories(cur => {
+                        const base = cur.length === 0 ? shopCategories : cur
+                        const next = base.includes(key) ? base.filter(k => k !== key) : [...base, key]
+                        // Never none: a worker who works nowhere is not a worker.
+                        if (next.length === 0) return cur
+                        return next.length === shopCategories.length ? [] : next
+                      })}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${on ? '' : 'border-slate-200 text-slate-400'}`}
+                      style={on ? { borderColor: c.tint, color: c.tint, backgroundColor: `${c.tint}12` } : undefined}>
+                      <MaintCategoryIcon icon={c.icon} size={12} /> {maintCategoryName(c)}
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                {translatePortalText("Bookings in a category only count the workers in it, so a ramp booking never takes a mechanic's slot.")}
+              </p>
+            </div>
+          )}
 
           {/* Tags — the workshop's own words for what this person is known for. */}
           <div>
@@ -1269,13 +1330,36 @@ function PartsPage({ defaultTab }: { defaultTab?: 'Parts' | 'Tools' | 'Suppliers
   // price), distinct from a customer's request or an assigned work order.
   const [services, setServices] = useState<MaintenanceServiceCatalogItem[]>([])
   const [addServiceOpen, setAddServiceOpen] = useState(false)
+  const [addServiceKind, setAddServiceKind] = useState<MaintenanceMenuKind>('package')
   const [serviceBusy, setServiceBusy] = useState(false)
+  /**
+   * The shop's maintenance categories. Each keeps its own menu — a ramp's
+   * launch packages apart from a workshop's engine services — and a boater
+   * booking one sees only that menu. Items saved before categories existed
+   * come back from the server as the shop's main category.
+   */
+  const maintCategories = useMaintCategories()
+  const [menuCategories, setMenuCategories] = useState<string[]>(['maintenance'])
+  const [menuCategory, setMenuCategory] = useState('')
+  useEffect(() => {
+    maintenanceShopApi.mine()
+      .then(res => {
+        const keys = shopCategoryKeys(res.data.shop)
+        setMenuCategories(keys)
+        setMenuCategory(cur => (keys.includes(cur) ? cur : keys[0]))
+      })
+      .catch(() => { /* the main category stays the default */ })
+  }, [])
+  const activeMenuCategory = menuCategory || menuCategories[0]
+  const menuCategoryDef = maintCategoryOf(activeMenuCategory, maintCategories.all)
+  const menuServices = services.filter(s => (s.serviceCategory || menuCategories[0]) === activeMenuCategory)
+  const openAddService = (kind: MaintenanceMenuKind) => { setAddServiceKind(kind); setAddServiceOpen(true) }
   const loadServices = () => {
     maintenancePortalApi.serviceCatalogue()
       .then(res => setServices(res.data.items || []))
       .catch(() => maintToast('Could not load the service catalogue', 'warn'))
   }
-  const submitAddService = async (body: { name: string; category: string; priceFrom: number; turnaroundLabel?: string }) => {
+  const submitAddService = async (body: NewMenuItem) => {
     setServiceBusy(true)
     try {
       await maintenancePortalApi.createServiceCatalogueItem(body)
@@ -1622,24 +1706,53 @@ function PartsPage({ defaultTab }: { defaultTab?: 'Parts' | 'Tools' | 'Suppliers
 
       {tab === 'Services' && (
         <>
-          <div className="mb-3 flex justify-end"><button className="btn-maint" onClick={() => setAddServiceOpen(true)}><Plus size={15} /> {translatePortalText("Add service")}</button></div>
-          {services.length === 0 && <p className="py-6 text-center text-xs text-slate-400">{translatePortalText("Your service menu is empty — add what your shop offers so customers can see it.")}</p>}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            {/* One menu per category the shop offers. */}
+            <div className="flex flex-wrap gap-1.5">
+              {menuCategories.length > 1 && menuCategories.map(key => {
+                const c = maintCategoryOf(key, maintCategories.all)
+                const on = key === activeMenuCategory
+                return (
+                  <button key={key} onClick={() => setMenuCategory(key)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${on ? '' : 'border-slate-200 bg-white text-slate-500 hover:text-deep-900'}`}
+                    style={on ? { borderColor: c.tint, color: c.tint, backgroundColor: `${c.tint}12` } : undefined}>
+                    <MaintCategoryIcon icon={c.icon} size={13} /> {maintCategoryName(c)}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="flex gap-2">
+              <button className="btn-ghost" onClick={() => openAddService('add_on')}><Plus size={15} /> {translatePortalText("Add add-on")}</button>
+              <button className="btn-maint" onClick={() => openAddService('package')}><Plus size={15} /> {translatePortalText("Add package")}</button>
+            </div>
+          </div>
+          <p className="mb-3 text-xs text-slate-500">
+            {translatePortalTemplate('Boaters booking {{category}} pick one package and any add-ons. The prices shown are "from" prices — you still quote the final job.', { category: maintCategoryName(menuCategoryDef) })}
+          </p>
+          {menuServices.length === 0 && <p className="py-6 text-center text-xs text-slate-400">{translatePortalText("Your service menu is empty — add what your shop offers so customers can see it.")}</p>}
           <div className="card overflow-hidden">
             <div className="overflow-x-auto custom-scrollbar">
               <div className="min-w-[1050px]">
                 <div className="grid grid-cols-[240px_160px_110px_130px_110px_110px_110px_50px] items-center gap-3 border-b border-slate-100 bg-sand px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                   <span>{translatePortalText("Service")}</span><span>{translatePortalText("Category")}</span><span>{translatePortalText("From")}</span><span>{translatePortalText("Turnaround")}</span><span>{translatePortalText("Jobs done")}</span><span>{translatePortalText("Rating")}</span><span>{translatePortalText("Status")}</span><span></span>
                 </div>
-                {services.map((svc, i) => {
-                  const c = catByKey(svc.category === 'navigation' ? 'nav' : svc.category)
+                {menuServices.map((svc, i) => {
+                  const c = svc.category
+                    ? catByKey(svc.category === 'navigation' ? 'nav' : svc.category)
+                    : { color: menuCategoryDef.tint, icon: <MaintCategoryIcon icon={menuCategoryDef.icon} size={16} color={menuCategoryDef.tint} /> }
                   return (
                     <motion.div key={svc.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
                       className="grid grid-cols-[240px_160px_110px_130px_110px_110px_110px_50px] items-center gap-3 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70">
                       <div className="flex items-center gap-3 min-w-0">
                         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-base" style={{ background: `${c.color}1a` }}>{c.icon}</span>
-                        <p className="truncate text-[13px] font-extrabold text-deep-900">{localizedField(svc, 'name') ?? svc.name}</p>
+                        <div className="min-w-0">
+                          <p className="truncate text-[13px] font-extrabold text-deep-900">{localizedField(svc, 'name') ?? svc.name}</p>
+                          <span className={`chip !text-[10px] ${svc.kind === 'add_on' ? 'bg-amber-50 text-amber-700' : 'bg-violet-50 text-violet-700'}`}>
+                            {translatePortalText(svc.kind === 'add_on' ? 'Add-on' : 'Package')}
+                          </span>
+                        </div>
                       </div>
-                      <div className="truncate text-xs text-slate-500">{serviceCategoryLabel(svc.category)}</div>
+                      <div className="truncate text-xs text-slate-500">{svc.category ? serviceCategoryLabel(svc.category) : maintCategoryName(menuCategoryDef)}</div>
                       <div className="text-[13px] font-extrabold text-deep-900 whitespace-nowrap">{money(svc.priceFrom)}</div>
                       <div className="truncate text-xs text-slate-500">{localizedField(svc, 'turnaroundLabel') || '—'}</div>
                       <div className="text-xs font-semibold text-slate-500 whitespace-nowrap">{svc.jobsCompletedCount}</div>
@@ -1792,33 +1905,69 @@ function PartsPage({ defaultTab }: { defaultTab?: 'Parts' | 'Tools' | 'Suppliers
 
       <AddToolModal open={addToolOpen} onClose={() => setAddToolOpen(false)} onSave={submitAddTool} busy={toolBusy} />
       <AddSupplierModal open={addSupplierOpen} onClose={() => setAddSupplierOpen(false)} onSave={submitAddSupplier} busy={supplierBusy} />
-      <AddServiceModal open={addServiceOpen} onClose={() => setAddServiceOpen(false)} onSave={submitAddService} busy={serviceBusy} />
+      <AddServiceModal open={addServiceOpen} onClose={() => setAddServiceOpen(false)} onSave={submitAddService} busy={serviceBusy} kind={addServiceKind} category={menuCategoryDef} />
     </PageWrap>
   )
 }
 
-function AddServiceModal({ open, onClose, onSave, busy }: { open: boolean; onClose: () => void; onSave: (b: { name: string; category: string; priceFrom: number; turnaroundLabel?: string }) => void; busy: boolean }) {
-  const blank = { name: '', category: 'engine', priceFrom: '', turnaroundLabel: '' }
+/** A new menu item: a package or an add-on in one of the shop's categories. */
+type NewMenuItem = {
+  name: string; kind: MaintenanceMenuKind; serviceCategory: string; category?: string
+  priceFrom: number; turnaroundLabel?: string; description?: string
+}
+
+function AddServiceModal({ open, onClose, onSave, busy, kind: initialKind, category }: {
+  open: boolean; onClose: () => void; onSave: (b: NewMenuItem) => void; busy: boolean
+  kind: MaintenanceMenuKind; category: MaintenanceCategory
+}) {
+  const blank = { name: '', kind: initialKind, category: 'engine', priceFrom: '', turnaroundLabel: '', description: '' }
   const [f, setF] = useState(blank)
-  useEffect(() => { if (open) setF(blank) }, [open])
+  useEffect(() => { if (open) setF(blank) }, [open, initialKind])
   const set = (k: keyof typeof f) => (v: string) => setF(s => ({ ...s, [k]: v }))
+  // A trade only means something in a category that has trades; a ramp's
+  // packages are not filed under one.
+  const usesTrades = category.features.trades
   const submit = () => {
     if (!f.name.trim()) { maintToast('Service name is required', 'warn'); return }
-    onSave({ name: f.name.trim(), category: f.category, priceFrom: parseFloat(f.priceFrom) || 0, turnaroundLabel: f.turnaroundLabel.trim() || undefined })
+    onSave({
+      name: f.name.trim(),
+      kind: f.kind,
+      serviceCategory: category.key,
+      ...(usesTrades ? { category: f.category } : {}),
+      priceFrom: parseFloat(f.priceFrom) || 0,
+      turnaroundLabel: f.turnaroundLabel.trim() || undefined,
+      description: f.description.trim() || undefined,
+    })
   }
   return (
-    <Modal open={open} onClose={onClose} title={translatePortalText("🧰 Add service to your menu")}>
+    <Modal open={open} onClose={onClose} title={`${translatePortalText(f.kind === 'add_on' ? '🧩 Add an add-on' : '🧰 Add a package')} · ${maintCategoryName(category)}`}>
       <div className="space-y-3">
-        <div><label className="label">{translatePortalText("Service name")}</label><input className="input" value={f.name} onChange={e => set('name')(e.target.value)} placeholder={translatePortalText("e.g. Annual engine service")} /></div>
+        <div className="flex gap-1.5 rounded-xl bg-sand p-1 w-fit">
+          {(['package', 'add_on'] as const).map(k => (
+            <button key={k} type="button" onClick={() => setF(s => ({ ...s, kind: k }))}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold ${f.kind === k ? 'bg-white text-deep-900 shadow-sm' : 'text-slate-500'}`}>
+              {translatePortalText(k === 'package' ? 'Package' : 'Add-on')}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-slate-500">
+          {translatePortalText(f.kind === 'add_on'
+            ? 'An extra a boater can tick on top of a package — e.g. a trailer wash or a fuel top-up.'
+            : 'What a boater books — e.g. "Launch and retrieve" or "Annual engine service".')}
+        </p>
+        <div><label className="label">{translatePortalText(f.kind === 'add_on' ? 'Add-on name' : 'Package name')}</label><input className="input" value={f.name} onChange={e => set('name')(e.target.value)} placeholder={translatePortalText(f.kind === 'add_on' ? 'e.g. Trailer wash' : 'e.g. Annual engine service')} /></div>
         <div className="grid grid-cols-2 gap-3">
-          <div><label className="label">{translatePortalText("Category")}</label>
-            <select className="input" value={f.category} onChange={e => set('category')(e.target.value)}>
-              {SERVICE_CATEGORY_KEYS.map(k => <option key={k} value={k}>{serviceCategoryLabel(k)}</option>)}
-            </select>
-          </div>
+          {usesTrades && (
+            <div><label className="label">{translatePortalText("Category")}</label>
+              <select className="input" value={f.category} onChange={e => set('category')(e.target.value)}>
+                {SERVICE_CATEGORY_KEYS.map(k => <option key={k} value={k}>{serviceCategoryLabel(k)}</option>)}
+              </select>
+            </div>
+          )}
           <div><label className="label">{translatePortalText("Price from")}</label><input className="input" type="number" min={0} step="0.01" value={f.priceFrom} onChange={e => set('priceFrom')(e.target.value)} placeholder={translatePortalText("0.00")} /></div>
         </div>
         <div><label className="label">{translatePortalText("Turnaround")}</label><input className="input" value={f.turnaroundLabel} onChange={e => set('turnaroundLabel')(e.target.value)} placeholder={translatePortalText("e.g. 24–48h")} /></div>
+        <div><label className="label">{translatePortalText("What's included (optional)")}</label><textarea className="input min-h-[60px]" maxLength={500} value={f.description} onChange={e => set('description')(e.target.value)} /></div>
         <button disabled={busy} onClick={submit} className="btn-maint w-full !justify-center disabled:opacity-70">{busy ? translatePortalText("Adding…") : translatePortalText("Add to service menu")}</button>
       </div>
     </Modal>

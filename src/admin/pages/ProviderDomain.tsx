@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom'
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import { businessNameOf } from '../../utils/localizedName'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { motion } from 'framer-motion'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
@@ -15,7 +16,7 @@ import {
   type Provider, type ABooking,
 } from '../adminData'
 import { listingPhoto } from '../../images'
-import { PageWrap, ChartTip, BOOKING_TYPE_META, PAYMENT_STATUS_META, seededAvatar, personName, MONTH_NAMES, toKycItem, aiDocToKycItem, REVIEW_TARGET_TYPES_FOR_KIND, REVIEW_STAFF_MODEL_FOR_KIND, vatCertificateLabel, earnedCommission, platformCut, paymentProviderLabel } from './_shared'
+import { PageWrap, ChartTip, BOOKING_TYPE_META, PAYMENT_STATUS_META, seededAvatar, personName, MONTH_NAMES, toKycItem, aiDocToKycItem, REVIEW_TARGET_TYPES_FOR_KIND, REVIEW_STAFF_MODEL_FOR_KIND, vatCertificateLabel, earnedCommission, platformCut, paymentProviderLabel, relevantRegistrationDocs } from './_shared'
 import { Section, toast, Img, Counter, Modal, CardGridSkeleton, TableSkeleton, downloadCsv } from '../../ui'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { AdminHeader, ABadge, AProgress, ViewToggle } from '../adminUi'
@@ -29,20 +30,128 @@ import type { ApiApplicantDocChecklist } from '../../api'
 import { AiDocumentVerificationModal } from '../../components/AiDocumentVerificationModal'
 import { RequestReuploadModal } from '../../components/RequestReuploadModal'
 import { planKindOf, planModelLabel, planTermsLabel, providerPlanLabel } from '../../shared/planLabel'
+import { PlanPricingPanel } from '../ProviderPlanControls'
 import { BASE_CURRENCY } from '../../currency'
 import { formatMoney } from '../../live'
 import { isPortalArabic, translatePortalText, translatePortalTemplate, formatPortalDate, formatPortalNumber, formatPortalPercent } from '../../i18n/runtime'
-import type { DomainCfg } from './ProviderDomainConfig'
+import { verticalWord, type DomainCfg } from './ProviderDomainConfig'
+import { MaintCategoryBadge, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
 export { CFGS } from './ProviderDomainConfig'
 export type { DomainCfg } from './ProviderDomainConfig'
 
 function formatAdminDayCount(value: number | null | undefined): string {
   const days = Math.abs(Math.trunc(value ?? 0))
   const amount = formatPortalNumber(days)
-  if (!isPortalArabic()) return `${amount}d`
+  if (!isPortalArabic()) return `${amount} ${days === 1 ? 'day' : 'days'}`
   const remainder = days % 100
   const unit = days === 2 ? 'يومان' : remainder >= 3 && remainder <= 10 ? 'أيام' : remainder >= 11 && remainder <= 99 ? 'يوماً' : 'يوم'
   return `${amount} ${unit}`
+}
+
+/** A stored key ("pending_subscription_payment", "boatProvider") as words a person would read. */
+function humanizeKey(s?: string | null): string {
+  const words = String(s ?? '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** Where a provider's application stands, in the words an admin would use. */
+const APPLICATION_STATUS_LABELS: Record<string, string> = {
+  incomplete: 'Application not finished',
+  draft: 'Application not finished',
+  submitted: 'Waiting for review',
+  pending: 'Waiting for review',
+  pending_review: 'Waiting for review',
+  under_review: 'Being reviewed',
+  pending_subscription_payment: 'Approved, waiting for subscription payment',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  suspended: 'Suspended',
+}
+const applicationStatusLabel = (s?: string | null) =>
+  translatePortalText(APPLICATION_STATUS_LABELS[s ?? ''] ?? humanizeKey(s))
+
+/** The kind of provider account, never the raw role key. */
+const PROVIDER_ROLE_LABELS: Record<string, string> = {
+  boat_provider: 'Boat provider', marina_provider: 'Marina provider',
+  fuel_provider: 'Fuel provider', maintenance_provider: 'Maintenance provider',
+  boat: 'Boat provider', marina: 'Marina provider', fuel: 'Fuel provider', maintenance: 'Maintenance provider',
+  scuba_diver: 'Scuba diver', customer: 'Customer',
+}
+const providerRoleLabel = (r?: string | null) =>
+  r ? translatePortalText(PROVIDER_ROLE_LABELS[r] ?? humanizeKey(r)) : '—'
+
+/** How a provider pays BoatPro, as chosen on their application. */
+const BILLING_MODEL_LABELS: Record<string, string> = {
+  subscription: 'Subscription', commission: 'Commission on each booking', fixed_fee: 'Fixed fee per booking',
+}
+const billingModelLabel = (m?: string | null) =>
+  m ? translatePortalText(BILLING_MODEL_LABELS[m] ?? humanizeKey(m)) : '—'
+
+/**
+ * Text that is only numbers — "25.20494, 55.27042" — is a map pin, not a place.
+ *
+ * The provider apps' location picker writes the raw coordinates into `address`
+ * when reverse-geocoding fails, and the listing and directory columns fell back
+ * to that field, so a station's Location read "25.20494".
+ */
+const COORDINATE_TEXT = /^[-+\d\s.,°]+$/
+function isCoordinateText(v: unknown): boolean {
+  return typeof v === 'string' && /\d/.test(v) && COORDINATE_TEXT.test(v.trim())
+}
+
+/** The first real place name, "Location pinned" if all we hold is a pin, else null. */
+function placeLabel(...vals: (string | null | undefined)[]): string | null {
+  let pinned = false
+  for (const v of vals) {
+    const t = typeof v === 'string' ? v.trim() : ''
+    if (!t) continue
+    if (isCoordinateText(t)) { pinned = true; continue }
+    return t
+  }
+  return pinned ? translatePortalText('Location pinned') : null
+}
+
+/**
+ * When a package's display label and its billed term disagree.
+ *
+ * A package carries two terms: `duration`, free text shown on Packages &
+ * Pricing ("1 Month"), and `durationMonths`, which billing and expiry use. They
+ * are set separately and never reconciled, so a package can read "1 Month" there
+ * while charging — and here, correctly, showing — "/yr" and a 321-day expiry.
+ * Returns a note when they differ, so the directory explains itself.
+ */
+function packageTermMismatch(onboarding: any): string | null {
+  const pkg = onboarding?.subscriptionPackageId
+  if (!pkg || typeof pkg !== 'object' || typeof pkg.duration !== 'string') return null
+  const m = pkg.duration.match(/(\d+)\s*(month|year|yr|mo)/i)
+  if (!m) return null
+  const labelled = Number(m[1]) * (/^y/i.test(m[2]) ? 12 : 1)
+  const billed = pkg.durationMonths || 1
+  if (labelled === billed) return null
+  return billed === 1
+    ? translatePortalTemplate('The package name says “{{label}}”, but it is billed every month', { label: pkg.duration })
+    : translatePortalTemplate('The package name says “{{label}}”, but it is billed every {{months}} months', { label: pkg.duration, months: formatPortalNumber(billed) })
+}
+
+/** A failed load, said as one — never an empty table that reads as "none". */
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="card mb-4 flex flex-wrap items-center justify-between gap-3 !border-rose-200 !bg-rose-50 p-4 text-sm text-rose-700">
+      <span className="flex items-center gap-2"><AlertTriangle size={15} className="shrink-0" /> {message}</span>
+      <button onClick={onRetry} className="btn-ghost !py-1.5 !px-3 !text-xs !text-rose-700 border border-rose-200 bg-white"><RotateCcw size={12} /> {translatePortalText('Retry')}</button>
+    </div>
+  )
+}
+
+/** "Showing 100 of 240" with a button for the next page, when there is one. */
+function LoadMore({ shown, total, busy, onMore, noun }: { shown: number; total: number; busy: boolean; onMore: () => void; noun: string }) {
+  if (total <= shown) return null
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-500">
+      <span>{translatePortalTemplate('Showing {{shown}} of {{total}} {{noun}}', { shown: formatPortalNumber(shown), total: formatPortalNumber(total), noun: translatePortalText(noun) })}</span>
+      <button onClick={onMore} disabled={busy} className="btn-ghost !py-1.5 !px-3 !text-xs disabled:opacity-60">{translatePortalText(busy ? 'Loading…' : 'Load more')}</button>
+    </div>
+  )
 }
 
 // Provider["kind"] ('Boat'/'Marina'/'Fuel'/'Maintenance') → the Payment
@@ -59,16 +168,26 @@ const ROLE_FOR_KIND: Record<Provider['kind'], string> = {
 
 export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
   const nav = useNavigate()
+  /** Maintenance vendors are badged and filtered by their categories (workshop, ramp, …). */
+  const maintCategories = useMaintCategories()
   const [filter, setFilter] = useState('All')
   const [view, setView] = useState<'card' | 'table'>('table')
-  const filters = ['All', 'Live', 'Expiring / Expired', 'Pending', 'Awaiting Payment', 'Rejected', 'Suspended']
+  // Incomplete and Blocked are statuses a row can carry, so each has a chip —
+  // without them those providers were reachable only under "All".
+  const filters = ['All', 'Live', 'Expiring / Expired', 'Pending', 'Awaiting Payment', 'Rejected', 'Suspended', 'Incomplete', 'Blocked', 'Deleted by user']
   const [all, setAll] = useState<any[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // The latest request only — switching vertical mid-load must not let the
+  // slower, older response write another vertical's providers in here.
+  const loadSeq = useRef(0)
   const [detail, setDetail] = useState<any | null>(null)
   const [registration, setRegistration] = useState<any | null>(null)
   const [regDocs, setRegDocs] = useState<any[]>([])
   const [docReview, setDocReview] = useState<DocumentReview | null>(null)
   const [docChecklist, setDocChecklist] = useState<ApiApplicantDocChecklist | null>(null)
   const [regLoading, setRegLoading] = useState(false)
+  const [regError, setRegError] = useState<string | null>(null)
   const [expandedDocTypes, setExpandedDocTypes] = useState<Record<string, boolean>>({})
   const [aiDoc, setAiDoc] = useState<AIDocument | null>(null)
   // The document a reviewer is asking the provider to replace, if any.
@@ -99,27 +218,38 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
         if (detail) openDetail(detail)
       },
       success: status === 'approved' ? 'Document approved' : 'Document rejected',
-      error: `Could not ${status === 'approved' ? 'approve' : 'reject'} the document. Please try again.`,
+      error: status === 'approved' ? 'Could not approve the document. Please try again.' : 'Could not reject the document. Please try again.',
     })
 
+  // The latest provider opened only — a slower answer for the one opened
+  // before it must not fill this modal with that provider's documents.
+  const detailSeq = useRef(0)
   const openDetail = async (p: any) => {
-    setDetail(p); setRegistration(null); setRegDocs([]); setDocReview(null); setDocChecklist(null); setRegLoading(true); setExpandedDocTypes({});
+    const seq = ++detailSeq.current
+    setDetail(p); setRegistration(null); setRegDocs([]); setDocReview(null); setDocChecklist(null); setRegLoading(true); setRegError(null); setExpandedDocTypes({});
     try {
       const r = await adminApi.getRegistration(p._id || p.id)
+      if (seq !== detailSeq.current) return
       setRegistration(r.data.registration)
-      setRegDocs(r.data.documents)
+      setRegDocs(relevantRegistrationDocs(r.data.documents, p.role ?? `${cfg.slug}_provider`, r.data.documentChecklist))
       setDocReview(r.data.documentReview ?? null)
       setDocChecklist(r.data.documentChecklist ?? null)
     } catch (e) {
-      console.error('Failed to load registration', e)
+      if (seq !== detailSeq.current) return
+      // Said in the modal: the empty document list below otherwise reads as
+      // "this provider uploaded nothing".
+      setRegError(translatePortalText(e instanceof Error ? e.message : 'Could not load their application and documents. Please try again.'))
     } finally {
-      setRegLoading(false)
+      if (seq === detailSeq.current) setRegLoading(false)
     }
   }
 
   const load = useCallback(() => {
-    adminApi.listProviders({ role: `${cfg.slug}_provider` })
+    const seq = ++loadSeq.current
+    setLoadError(null)
+    return adminApi.listProviders({ role: `${cfg.slug}_provider` })
       .then(res => {
+        if (seq !== loadSeq.current) return
         setAll(res.data.providers.map(p => {
           // `providerKind`, never `role`. A diving operator is a `boat_provider`
           // whose kind is `scuba_diver` — "scuba_diver" is not, and never was, a
@@ -129,14 +259,18 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
           const isDiver = cfg.slug === 'boat' && p.providerKind === 'scuba_diver'
           return {
             id: p.id || p._id,
-            name: p.business?.businessName || p.name,
+            name: businessNameOf(p.business) || p.name,
             kind: cfg.kind,
             providerKind: p.providerKind || 'standard',
             isDiver,
             icon: isDiver ? '🤿' : cfg.icon,
             owner: p.name,
-            avatar: p.avatar || seededAvatar(p.id || p._id),
-            status: !(p as any).isActive
+            avatar: fileUrl(p.avatar) || seededAvatar(p.id || p._id),
+            // Deleted by its owner from the app: final, and outranks every other state.
+            deletedAt: p.deletedAt ?? null,
+            status: p.deletedAt
+              ? 'Deleted by user'
+              : !(p as any).isActive
               ? 'Blocked'
               : p.onboarding?.status === 'suspended'
               ? 'Suspended'
@@ -151,10 +285,14 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
               // with an Approve button, indistinguishable from one awaiting review.
               : p.onboarding?.status === 'rejected'
               ? 'Rejected'
-              : p.onboarding?.status === 'incomplete' || p.onboarding?.status === 'draft'
+              // No onboarding record at all is an account that never applied —
+              // it showed as "Pending", with an Approve button.
+              : !p.onboarding?.status || p.onboarding.status === 'incomplete' || (p.onboarding.status as string) === 'draft'
               ? 'Incomplete'
               : 'Pending',
             verified: p.onboarding?.status === 'approved',
+            // Sent back with approve/reject: the server refuses (409) if it changed meanwhile.
+            onboardingStatus: p.onboarding?.status ?? 'pending',
             // Real figures from the list (`stats`) — these were hardcoded to 0,
             // so Revenue and Rating read "—" on every row and "Has bookings"
             // could never match anyone.
@@ -166,41 +304,84 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
             // said the same thing for every subscriber. Never the `|| 15` this
             // once fell back to: a fixed-fee provider has no percentage.
             plan: providerPlanLabel(p.onboarding),
-            paymentModel: p.onboarding?.billingModel || 'subscription',
+            // No `|| 'subscription'`: an account that never chose a plan is not a
+            // subscriber, and the fallback gave it a Remind button and an
+            // "awaiting payment" approval toast it had nothing to do with.
+            paymentModel: p.onboarding?.billingModel || null,
+            // "Fixed fee" told apart from "Commission" — both ride on `commission`.
+            planKind: planKindOf(p.onboarding),
             subscriptionExpiry: (p.onboarding as any)?.subscriptionExpiry || p.onboarding?.subscriptionExpiresAt,
-            subStatus: (p as any).subscriptionInfo?.status || (p.onboarding?.billingModel === 'commission' ? 'commission' : 'active'),
-            daysUntilExpiry: (p as any).subscriptionInfo?.daysUntilExpiry ?? null,
-            isExpiringSoon: (p as any).subscriptionInfo?.isExpiringSoon || false,
-            isExpired: (p as any).subscriptionInfo?.isExpired || false,
-            joined: p.createdAt ? formatPortalDate(new Date(p.createdAt)) : 'Unknown',
-            email: p.email,
+            subStatus: p.subscriptionInfo?.status || 'none',
+            daysUntilExpiry: p.subscriptionInfo?.daysUntilExpiry ?? null,
+            isExpiringSoon: p.subscriptionInfo?.status === 'expiring_soon',
+            // From the status, not `isExpired`: the server sets that flag on an
+            // account awaiting its first payment too, so every Awaiting Payment
+            // provider was counted, filtered and badged as "Expired".
+            isExpired: p.subscriptionInfo?.status === 'expired',
+            joined: p.createdAt ? formatPortalDate(new Date(p.createdAt)) : translatePortalText('Unknown'),
+            // A deleted provider's live email is a placeholder; the original is kept for us.
+            email: p.deletedIdentity?.email || p.email,
+            // The business's city, never the raw pin some accounts hold instead.
+            place: placeLabel(p.business?.city, p.business?.region),
+            // Maintenance only: the categories they offer, main one first.
+            maintCategories: p.maintenanceCategories ?? [],
             image: cfg.hero,
             raw: p,
           }
         }))
       })
-      .catch(() => toast(translatePortalText(`Failed to load ${cfg.name} providers`), 'warn'))
-  }, [cfg.slug, cfg.kind, cfg.icon, cfg.hero])
+      .catch((e) => {
+        if (seq !== loadSeq.current) return
+        // Said on the page, with a retry — it used to leave "No providers in
+        // All" on screen, which reads as a vertical with nobody in it.
+        setAll([])
+        setLoadError(translatePortalText(e instanceof Error ? e.message : 'Could not load the providers. Please try again.'))
+      })
+      .finally(() => { if (seq === loadSeq.current) setLoading(false) })
+  }, [cfg.slug, cfg.kind, cfg.icon, cfg.hero, cfg.name])
 
-  useEffect(() => { load() }, [load])
+  // A new vertical starts from a skeleton, not the last one's rows.
+  useEffect(() => { setLoading(true); setAll([]); load() }, [load])
 
-  const act = async (p: any, fn: () => Promise<any>, msg: string, tone: any = 'success') => {
-    try {
-      await fn()
-      toast(translatePortalText(msg), tone)
-      load()
-    } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Action failed'), 'warn')
-    }
+  // A plan change in the detail modal reloads the directory; the open modal
+  // follows the reloaded row so its Billing Model and Package lines are not
+  // left describing the plan they were just moved off.
+  useEffect(() => {
+    if (!detail) return
+    const id = detail._id || detail.id
+    const row = all.find(r => r.id === id)
+    if (row && row.raw !== detail) setDetail(row.raw)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all])
+
+  /**
+   * What the server says happened, not what the button hoped would.
+   *
+   * Approve can land a subscriber on "awaiting payment" rather than live, and an
+   * approval can succeed while the provider's marina/station/shop fails to be
+   * created (`provisioningWarning`) — the toast used to say "now live" either way.
+   */
+  const approvalOutcome = (p: any, res: any, verb: 'approved' | 'reactivated') => {
+    const status = res?.data?.user?.onboarding?.status
+    const warning: string | undefined = res?.provisioningWarning
+    const done = verb === 'approved'
+    const base = status === 'pending_subscription_payment'
+      ? translatePortalTemplate(done ? '{{name}} approved. They go live once they pay their subscription' : '{{name}} reactivated. They go live once they pay their subscription', { name: p.name })
+      : status === 'approved'
+      ? translatePortalTemplate(done ? '{{name}} approved and now live' : '{{name}} reactivated and now live', { name: p.name })
+      : translatePortalTemplate(done ? '{{name}} approved' : '{{name}} reactivated', { name: p.name })
+    return warning ? translatePortalTemplate('{{message}}. But their listing could not be created: {{reason}}', { message: base, reason: translatePortalText(warning) }) : base
   }
 
   const sendReminder = (p: any) =>
     confirmAndRun({
-      title: `Send Subscription Reminder to ${p.name}?`,
-      body: `This will dispatch an urgent renewal push notification and email to ${p.owner} (${p.raw?.email || 'provider'}).`,
+      title: translatePortalTemplate('Send a subscription reminder to {{name}}?', { name: p.name }),
+      body: p.raw?.email
+        ? translatePortalTemplate('{{owner}} ({{email}}) gets an app notification and an email asking them to renew.', { owner: p.owner, email: p.raw.email })
+        : translatePortalTemplate('{{owner}} gets an app notification and an email asking them to renew.', { owner: p.owner }),
       input: {
-        label: 'Custom message (optional)',
-        placeholder: 'Leave blank to send standard automated renewal instructions...',
+        label: 'Your own message (optional)',
+        placeholder: 'Leave blank to send the standard renewal message',
         required: false,
         multiline: true,
         maxLength: 300,
@@ -210,32 +391,123 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
       run: async (customMsg) => {
         await adminApi.sendSubscriptionReminder(p.id, customMsg || undefined)
       },
-      success: `Subscription reminder sent to ${p.name}`,
-      error: 'Failed to send subscription reminder',
+      success: translatePortalTemplate('Subscription reminder sent to {{name}}', { name: p.name }),
+      error: 'Could not send the reminder. Please try again.',
     })
 
-  // Only a subscription provider waits on a payment after approval; a commission
-  // or fixed-fee provider goes live at once, and used to be told otherwise.
-  const approve = (p: any) => act(p, () => adminApi.approve(p.id), p.paymentModel === 'subscription'
-    ? `${p.name} approved — now awaiting provider subscription payment`
-    : `${p.name} approved — now live`)
+  const [checkingId, setCheckingId] = useState<string | null>(null)
+
+  /**
+   * Approve, after looking at what is being approved.
+   *
+   * This was a one-click call. Approving also marks every document still
+   * pending as approved (server-side), so a provider whose licence the AI had
+   * flagged critical went live without the admin ever being told. The
+   * registration is read first, and the dialog says what is wrong with the file
+   * — or that it could not be checked — before anything is written. A provider
+   * another admin has already decided on is refreshed instead of re-approved.
+   */
+  const approve = async (p: any) => {
+    if (checkingId) return
+    setCheckingId(p.id)
+    const warnings: string[] = []
+    let stale = false
+    try {
+      const r = await adminApi.getRegistration(p.id)
+      const regStatus = r.data.registration?.status
+      if (regStatus === 'approved' || regStatus === 'rejected') stale = true
+      const counts = r.data.documentReview?.counts
+      if (counts?.critical) warnings.push(counts.critical === 1
+        ? translatePortalText('the AI found 1 serious problem in their documents')
+        : translatePortalTemplate('the AI found {{count}} serious problems in their documents', { count: formatPortalNumber(counts.critical) }))
+      if (counts?.warning) warnings.push(counts.warning === 1
+        ? translatePortalText('the AI found 1 possible issue in their documents')
+        : translatePortalTemplate('the AI found {{count}} possible issues in their documents', { count: formatPortalNumber(counts.warning) }))
+      const outstanding = r.data.documentChecklist?.outstanding?.length ?? 0
+      if (!p.isDiver && outstanding) warnings.push(outstanding === 1
+        ? translatePortalText('1 required document is missing or was rejected')
+        : translatePortalTemplate('{{count}} required documents are missing or were rejected', { count: formatPortalNumber(outstanding) }))
+      const pendingDocs = r.data.documents.filter(d => d.status === 'pending').length
+      if (pendingDocs) warnings.push(pendingDocs === 1
+        ? translatePortalText('1 document you have not checked yet will be marked approved')
+        : translatePortalTemplate('{{count}} documents you have not checked yet will be marked approved', { count: formatPortalNumber(pendingDocs) }))
+    } catch {
+      warnings.push(translatePortalText('we could not check their documents just now'))
+    } finally {
+      setCheckingId(null)
+    }
+    if (stale) {
+      toast(translatePortalTemplate('Another admin has already approved or rejected {{name}}. Refreshing the list.', { name: p.name }), 'warn')
+      load()
+      return
+    }
+    const res = await confirmAndRun({
+      title: translatePortalTemplate('Approve {{name}}?', { name: p.name }),
+      body: warnings.length
+        ? translatePortalTemplate('Before you approve: {{issues}}. Open Documents to check them first.', { issues: warnings.join('; ') })
+        : p.paymentModel === 'subscription'
+        ? 'The AI found no problems in their documents. They go live once they pay their subscription.'
+        : 'The AI found no problems in their documents. They go live straight away.',
+      confirmLabel: warnings.length ? 'Approve anyway' : 'Approve',
+      busyLabel: 'Approving...',
+      danger: warnings.length > 0,
+      run: () => adminApi.approve(p.id, { expectedStatus: p.onboardingStatus }),
+      error: 'Could not approve this provider. Please try again.',
+    })
+    if (res) {
+      const msg = approvalOutcome(p, res, 'approved')
+      toast(translatePortalText(msg), (res as any).provisioningWarning ? 'warn' : 'success')
+    }
+    load()
+  }
   // The old flow validated the reason *after* the prompt closed, so a too-short
   // answer lost the typed text and fired a toast. The dialog now blocks confirm
   // until a reason is entered, and keeps it on screen while the call runs.
   const reject = (p: any) =>
     confirmAndRun({
-      title: `Reject ${p.name}?`,
-      body: 'They stay unapproved and are told why, so they can correct and resubmit.',
+      title: translatePortalTemplate('Reject {{name}}?', { name: p.name }),
+      body: 'They stay unapproved and are told why, so they can fix it and apply again.',
       input: { label: 'Reason for rejection', placeholder: 'Shown to the provider', required: true, multiline: true, maxLength: 400 },
       confirmLabel: 'Reject',
       busyLabel: 'Rejecting...',
       danger: true,
-      run: (reason) => adminApi.reject(p.id, reason),
-      success: `${p.name} rejected`,
+      run: (reason) => adminApi.reject(p.id, reason, p.onboardingStatus),
+      success: translatePortalTemplate('{{name}} rejected', { name: p.name }),
       error: 'Could not reject this provider. Please try again.',
+    }).finally(() => load()) // the row kept its Approve button until a manual reload
+  // One click used to suspend outright. It stops every listing taking bookings
+  // and notifies the provider, so it asks first. (The API takes no reason.)
+  const suspend = (p: any) =>
+    confirmAndRun({
+      title: translatePortalTemplate('Suspend {{name}}?', { name: p.name }),
+      body: 'Their listings stop taking bookings at once and they are notified. Existing bookings are not cancelled.',
+      confirmLabel: 'Suspend',
+      busyLabel: 'Suspending...',
+      danger: true,
+      run: () => adminApi.suspend(p.id),
+      success: translatePortalTemplate('{{name}} suspended', { name: p.name }),
+      error: 'Could not suspend this provider. Please try again.',
+    }).finally(() => load())
+  /*
+    Reactivating is the approve endpoint — there is no separate reinstate. On a
+    subscriber that restarts the paid period from today (or, unpaid, sends them
+    to "awaiting payment"), and re-sends the welcome notice. Said in the dialog
+    rather than discovered afterwards; the toast reports where they landed.
+  */
+  const reactivate = async (p: any) => {
+    const res = await confirmAndRun({
+      title: translatePortalTemplate('Reactivate {{name}}?', { name: p.name }),
+      body: p.paymentModel === 'subscription'
+        ? 'This approves the account again. They keep the subscription time they already paid for (a new period starts only if it has run out), or they are asked to pay if they never did. Any document still waiting for review is marked approved.'
+        : 'This approves the account again and their listings can take bookings again. Any document still waiting for review is marked approved.',
+      confirmLabel: 'Reactivate',
+      busyLabel: 'Reactivating...',
+      run: () => adminApi.approve(p.id, { expectedStatus: p.onboardingStatus }),
+      error: 'Could not reactivate this provider. Please try again.',
     })
-  const suspend = (p: any) => act(p, () => adminApi.suspend(p.id), `${p.name} suspended`, 'warn')
-  const reactivate = (p: any) => act(p, () => adminApi.approve(p.id), `${p.name} reactivated`)
+    if (res) toast(translatePortalText(approvalOutcome(p, res, 'reactivated')), (res as any).provisioningWarning ? 'warn' : 'success')
+    load()
+  }
 
 
   const byStatus = all.filter(p => {
@@ -252,19 +524,30 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
    * providers rather than silently jumping back to all of them.
    */
   const filterCfg: TableFiltersConfig<any> = useMemo(() => ({
-    searchFields: (p) => [p.name, p.owner, p.raw?.email, p.raw?.phone, p.id, p.plan, cfg.slug === 'boat' ? (p.isDiver ? 'scuba diver' : 'boat charter') : undefined],
+    searchFields: (p) => [p.name, p.raw?.business?.businessNameAr, p.owner, p.raw?.email, p.raw?.phone, p.place, p.id, p.plan, cfg.slug === 'boat' ? (p.isDiver ? 'scuba diver' : 'boat charter') : undefined,
+      ...(cfg.slug === 'maintenance' ? (p.maintCategories as string[]).map((k) => maintCategoryName(maintCategoryOf(k, maintCategories.all))) : [])],
     filters: [
+      // A vendor offering several categories matches each of them.
+      ...(cfg.slug === 'maintenance' ? [{
+        key: 'serviceType',
+        label: 'Service type',
+        anyLabel: 'All service types',
+        options: maintCategories.all.map((c) => ({ value: c.key, label: maintCategoryName(c) })),
+        get: (p: any) => (p.maintCategories as string[])[0],
+        match: (p: any, v: string) => (p.maintCategories as string[]).includes(v),
+      }] : []),
       ...(cfg.slug === 'boat' ? [{
         key: 'operatorType',
-        label: 'Operator Type',
+        label: 'Type of business',
         options: [
-          { value: 'all', label: 'All Operators' },
+          { value: 'all', label: 'All types' },
           { value: 'standard', label: '⛵ Boat Charter Provider' },
           { value: 'scuba_diver', label: '🤿 Scuba Diver' },
         ],
         get: (p: any) => (p.isDiver ? 'scuba_diver' : 'standard'),
       }] : []),
-      { key: 'plan', label: 'Billing model', get: (p) => p.paymentModel },
+      // The model by name — a fixed-fee provider filed under "commission" here.
+      { key: 'plan', label: 'How they pay BoatPro', get: (p) => planModelLabel(p.raw?.onboarding) },
       { key: 'verified', label: 'Verification', get: (p) => (p.verified ? 'Verified' : 'Unverified') },
       {
         key: 'expiry',
@@ -286,13 +569,13 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
         get: (p) => (p.bookings > 0 ? 'active' : 'none'),
       },
     ],
-  }), [cfg.slug])
+  }), [cfg.slug, maintCategories.all])
   const tf = useTableFilters(byStatus, filterCfg)
   const list = tf.pagedRows
   const revenue = all.reduce((s, p) => s + p.revenue, 0)
   const bookings = all.reduce((s, p) => s + p.bookings, 0)
   const kpis: [string, number, string, string][] = [
-    [`${cfg.name} providers`, all.length, '🏢', ''],
+    ['Total providers', all.length, '🏢', ''],
     ...(cfg.slug === 'boat'
       ? [
           ['Boat Charters', all.filter(p => !p.isDiver).length, '⛵', ''],
@@ -306,7 +589,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
   ]
   return (
     <PageWrap>
-      <AdminHeader title={`${translatePortalText(cfg.provPlural)} — ${translatePortalText("Directory")}`} sub={`${translatePortalText("Approve, verify, suspend & monitor every")} ${translatePortalText(cfg.name)} ${translatePortalText("business securely")}`} icon={cfg.icon}
+      <AdminHeader title={`${translatePortalText(cfg.provPlural)} — ${translatePortalText("Directory")}`} sub={translatePortalText('Approve new applications, check documents, and suspend or reactivate providers')} icon={cfg.icon}
         actions={<>
           <ViewToggle view={view} onChange={setView} />
           {/* Generated no link. Invites are per-plan and are created on
@@ -319,7 +602,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
         {kpis.map(([l, v, icon, p], i) => (
           <motion.div key={l} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }} className="card p-4 flex items-center gap-3">
             <span className="text-2xl">{icon}</span>
-            <div><p className="font-display text-2xl font-extrabold text-deep-900"><Counter value={v} prefix={p} /></p><p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText(String(l))}</p></div>
+            <div><p className="font-display text-2xl font-extrabold text-deep-900">{loading || loadError ? '—' : <Counter value={v} prefix={p} />}</p><p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText(String(l))}</p></div>
           </motion.div>
         ))}
       </div>
@@ -335,10 +618,18 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
         config={filterCfg}
         rows={byStatus}
         noun="providers"
-        searchPlaceholder={translatePortalText(`Search ${cfg.name.toLowerCase()} providers by name, owner, email...`)}
+        searchPlaceholder={translatePortalText('Search by business name, owner or email…')}
       />
 
-      {view === 'card' ? (
+      {loadError && <LoadError message={loadError} onRetry={() => { setLoading(true); load() }} />}
+      {/* The API returns at most 200 providers, newest submissions first. */}
+      {!loading && all.length >= 200 && (
+        <p className="mb-3 text-[11px] font-semibold text-amber-700">{translatePortalText('Showing the 200 most recent providers — older accounts are not loaded here.')}</p>
+      )}
+
+      {loading ? (
+        view === 'card' ? <CardGridSkeleton count={6} /> : <TableSkeleton rows={6} cols={5} />
+      ) : loadError ? null : view === 'card' ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {list.map((p, i) => (
             <motion.div key={p.id} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
@@ -357,20 +648,22 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                       ) : cfg.slug === 'boat' ? (
                         <span className="rounded-full bg-emerald-600/90 px-2 py-0.5 text-[9px] font-bold text-white shadow-sm backdrop-blur">
                           {translatePortalText("\n                          ⛵ Charter\n                        ")}</span>
+                      ) : cfg.slug === 'maintenance' ? (
+                        (p.maintCategories as string[]).map((k) => <MaintCategoryBadge key={k} category={maintCategoryOf(k, maintCategories.all)} className="!bg-white/90" />)
                       ) : null}
                     </div>
-                    <p className="text-[10px] text-white/70">{p.isDiver ? translatePortalText('Scuba Diver · No docs required') : `${translatePortalText(p.kind)} ${translatePortalText('provider')}`} {translatePortalText(" · since ")}{p.joined}</p>
+                    <p className="text-[10px] text-white/70">{p.isDiver ? translatePortalText('Scuba diver · no documents needed') : providerRoleLabel(ROLE_FOR_KIND[p.kind as Provider['kind']])} · {translatePortalTemplate('joined {{date}}', { date: p.joined })}</p>
                   </div>
                 </div>
                 <span className="absolute end-2 top-2">
                   {p.status === 'Live' ? (
                     p.isExpired ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-rose-600/90 px-2.5 py-0.5 text-[10px] font-extrabold text-white shadow-sm backdrop-blur">
-                        <AlertOctagon size={10} /> {translatePortalText(" Expired (")}{formatAdminDayCount(p.daysUntilExpiry)})
+                        <AlertOctagon size={10} /> {translatePortalTemplate('Expired {{days}} ago', { days: formatAdminDayCount(p.daysUntilExpiry) })}
                       </span>
                     ) : p.isExpiringSoon ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-2.5 py-0.5 text-[10px] font-extrabold text-white shadow-sm backdrop-blur animate-pulse">
-                        <AlertTriangle size={10} /> {translatePortalText(" Expiring (")}{formatAdminDayCount(p.daysUntilExpiry)})
+                        <AlertTriangle size={10} /> {translatePortalTemplate('Expires in {{days}}', { days: formatAdminDayCount(p.daysUntilExpiry) })}
                       </span>
                     ) : (
                       <ABadge dot>{translatePortalText(p.status)}</ABadge>
@@ -383,8 +676,8 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
               <div className="p-4">
                 <div className="flex items-center gap-2.5">
                   <img src={p.avatar} className="h-8 w-8 rounded-full object-cover" />
-                  <div className="min-w-0 flex-1"><p className="flex items-center gap-1 truncate text-xs font-extrabold text-deep-900">{p.owner}{p.verified && <BadgeCheck size={12} className="text-emerald-500" />}</p><p className="truncate text-[10px] text-slate-400">{p.email}</p></div>
-                  <ABadge>{translatePortalText(p.plan)}</ABadge>
+                  <div className="min-w-0 flex-1"><p className="flex items-center gap-1 truncate text-xs font-extrabold text-deep-900">{p.owner}{p.verified && <BadgeCheck size={12} className="text-emerald-500" />}</p><p className="truncate text-[10px] text-slate-400"><bdi dir="ltr">{p.email}</bdi></p></div>
+                  <ABadge truncate className="max-w-[55%] shrink-0">{p.plan}</ABadge>
                 </div>
                 <div className="mt-3 grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-xl bg-sand py-2"><p className="font-display text-sm font-extrabold text-deep-900">{p.revenue ? money(p.revenue) : '—'}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText("Revenue")}</p></div>
@@ -393,7 +686,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                 </div>
                 <div className="mt-3 flex gap-1.5 border-t border-slate-100 pt-3">
                   {p.status === 'Pending' ? (<>
-                    <button onClick={() => approve(p)} className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px]"><Check size={12} /> {translatePortalText("Approve")}</button>
+                    <button onClick={() => approve(p)} disabled={!!checkingId} className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px] disabled:opacity-60"><Check size={12} /> {translatePortalText(checkingId === p.id ? 'Checking…' : 'Approve')}</button>
                     <button onClick={() => reject(p)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px] !text-rose-500"><X size={12} /> {translatePortalText("Reject")}</button>
                   </>) : p.status === 'Awaiting Payment' ? (<>
                     <button onClick={() => sendReminder(p)} className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px] !bg-amber-600 !hover:bg-amber-700" title={translatePortalText("Remind provider to complete payment")}><Bell size={12} /> {translatePortalText("Remind")}</button>
@@ -401,7 +694,16 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                   </>) : p.status === 'Rejected' || p.status === 'Incomplete' ? (
                     // Waiting on the provider (to correct and resubmit, or to finish),
                     // so there is nothing to approve, verify or suspend yet.
-                    <p className="flex-1 text-center text-[11px] font-semibold text-slate-400">{translatePortalText(p.status === 'Rejected' ? 'Waiting for the provider to resubmit' : 'Application not submitted yet')}</p>
+                    <p className="flex-1 text-center text-[11px] font-semibold text-slate-400">{translatePortalText(p.status === 'Rejected' ? 'Waiting for the provider to fix it and apply again' : 'Application not submitted yet')}</p>
+                  ) : p.status === 'Deleted by user' ? (
+                    // Closed by the provider from the app. Final — the API
+                    // refuses approve, suspend and reactivate alike.
+                    <p className="flex-1 text-center text-[11px] font-semibold text-slate-400">{translatePortalTemplate('Deleted by its owner on {{date}}', { date: p.deletedAt ? formatPortalDate(p.deletedAt) : '—' })}</p>
+                  ) : p.status === 'Blocked' ? (
+                    // A deactivated login. Approve and Suspend change the
+                    // application, not the login, so neither would unblock it —
+                    // they used to be offered here as if they would.
+                    <p className="flex-1 text-center text-[11px] font-semibold text-slate-400">{translatePortalText('Account deactivated — restore it from Users')}</p>
                   ) : p.status === 'Suspended' ? (<>
                     <button onClick={() => reactivate(p)} className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px]"><ShieldCheck size={12} /> {translatePortalText("Reactivate")}</button>
                     <button onClick={() => sendReminder(p)} className="btn-ghost !justify-center !py-1.5 !px-2 text-amber-600" title={translatePortalText("Send renewal reminder")}><Bell size={12} /></button>
@@ -409,7 +711,11 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                     {(p.isExpiringSoon || p.isExpired || p.paymentModel === 'subscription') && (
                       <button onClick={() => sendReminder(p)} className="btn-ghost !justify-center !py-1.5 !px-2 text-amber-600 hover:bg-amber-50" title={translatePortalText("Send subscription reminder")}><Bell size={12} /></button>
                     )}
-                    <button onClick={() => reactivate(p)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px]"><ShieldCheck size={12} /> {translatePortalText("Verify")}</button>
+                    {/* Called approve on a live provider, which restarts a
+                        subscriber's paid period from today, marks every pending
+                        document approved and re-sends the welcome notice.
+                        Verifying is done document by document, so it opens them. */}
+                    <button onClick={() => openDetail(p.raw)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px]" title={translatePortalText("Review and verify their documents")}><ShieldCheck size={12} /> {translatePortalText("Verify")}</button>
                     <button onClick={() => suspend(p)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px] !text-amber-600"><Ban size={12} /> {translatePortalText("Suspend")}</button>
                   </>)}
                   <button onClick={() => openDetail(p.raw)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText("Documents")}><FileCheck2 size={13} /></button>
@@ -421,7 +727,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
             <div className="col-span-full rounded-2xl border border-dashed border-slate-200">
               {tf.activeCount > 0
                 ? <NoFilterMatches noun="providers" onClear={tf.clear} />
-                : <div className="py-14 text-center text-sm text-slate-400">{translatePortalText("No ")}{cfg.name.toLowerCase()} {translatePortalText(" providers in “")}{filter}”.</div>}
+                : <div className="py-14 text-center text-sm text-slate-400">{filter === 'All' ? translatePortalText('No providers yet. Use Invite provider to bring one in.') : translatePortalTemplate('No providers under “{{filter}}” right now.', { filter: translatePortalText(filter) })}</div>}
             </div>
           )}
         </div>
@@ -446,35 +752,42 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                         ) : cfg.slug === 'boat' ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
                             {translatePortalText("\n                            ⛵ Boat Charter\n                          ")}</span>
+                        ) : cfg.slug === 'maintenance' ? (
+                          (p.maintCategories as string[]).map((k) => <MaintCategoryBadge key={k} category={maintCategoryOf(k, maintCategories.all)} />)
                         ) : null}
                       </div>
                       {/* Was the raw database id — nothing an admin can read or search by. */}
-                      <p className="truncate text-[11px] text-slate-400">{formatPortalNumber(p.bookings)} {translatePortalText(p.bookings === 1 ? 'booking' : 'bookings')}{p.raw?.business?.city ? ` · ${p.raw.business.city}` : ''}</p>
+                      <p className="truncate text-[11px] text-slate-400">{formatPortalNumber(p.bookings)} {translatePortalText(p.bookings === 1 ? 'booking' : 'bookings')}{p.place ? ` · ${p.place}` : ''}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 min-w-0">
                     <img src={p.avatar} className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-slate-200" />
                     <span className="truncate">{p.owner}</span>{p.verified && <BadgeCheck size={12} className="shrink-0 text-emerald-500" />}
                   </div>
-                  <div className="flex justify-center whitespace-nowrap"><ABadge>{p.plan}</ABadge></div>
+                  {/* Capped and truncating: each row is its own grid, so a long plan
+                      name ("Expand Your Bunkering Reach: …") took its full width and
+                      squeezed Provider and Owner to nothing. */}
+                  <div className="flex items-center justify-center gap-1 whitespace-nowrap" title={packageTermMismatch(p.raw?.onboarding) ?? undefined}><ABadge truncate className="max-w-[14rem]">{p.plan}</ABadge>{packageTermMismatch(p.raw?.onboarding) && <AlertTriangle size={12} className="shrink-0 text-amber-500" />}</div>
                   <div className="text-right text-[13px] font-extrabold text-deep-900 whitespace-nowrap">{p.revenue ? money(p.revenue) : '—'}</div>
-                  <div className="text-center text-xs font-bold text-emerald-600 whitespace-nowrap" title={p.reviewCount ? `${p.reviewCount} reviews` : undefined}>{p.rating ? `${formatPortalNumber(p.rating, { maximumFractionDigits: 1 })}★` : '—'}{p.reviewCount ? <span className="ms-1 text-[10px] font-semibold text-slate-400">({formatPortalNumber(p.reviewCount)})</span> : null}</div>
+                  <div className="text-center text-xs font-bold text-emerald-600 whitespace-nowrap" title={p.reviewCount ? translatePortalTemplate('{{count}} reviews', { count: formatPortalNumber(p.reviewCount) }) : undefined}>{p.rating ? `${formatPortalNumber(p.rating, { maximumFractionDigits: 1 })}★` : '—'}{p.reviewCount ? <span className="ms-1 text-[10px] font-semibold text-slate-400">({formatPortalNumber(p.reviewCount)})</span> : null}</div>
                   <div className="flex justify-center whitespace-nowrap">
                     {p.status === 'Live' ? (
                       p.paymentModel === 'commission' ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2.5 py-0.5 text-[11px] font-bold text-purple-700 ring-1 ring-purple-200">
-                          {translatePortalText("\n                          Live · Comm.\n                        ")}</span>
+                          {translatePortalText(p.planKind === 'fixed_fee' ? 'Live · Fixed fee' : 'Live · Commission')}</span>
                       ) : p.isExpired ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-extrabold text-rose-800 ring-1 ring-rose-300">
-                          <AlertOctagon size={11} /> {translatePortalText(" Expired (")}{formatAdminDayCount(p.daysUntilExpiry)})
+                          <AlertOctagon size={11} /> {translatePortalTemplate('Expired {{days}} ago', { days: formatAdminDayCount(p.daysUntilExpiry) })}
                         </span>
                       ) : p.isExpiringSoon ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800 ring-1 ring-amber-300 animate-pulse">
-                          <AlertTriangle size={11} /> {translatePortalText(" Expiring (")}{formatAdminDayCount(p.daysUntilExpiry)})
+                          <AlertTriangle size={11} /> {translatePortalTemplate('Expires in {{days}}', { days: formatAdminDayCount(p.daysUntilExpiry) })}
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {translatePortalText(" Active ")}{p.daysUntilExpiry !== null ? `(${formatAdminDayCount(p.daysUntilExpiry)})` : ''}
+                        // The date behind the day count, so "Active (321d)" can be
+                        // checked against the package's term at a glance.
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200" title={p.subscriptionExpiry ? `${translatePortalText('Paid until')} ${formatPortalDate(new Date(p.subscriptionExpiry))}` : undefined}>
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {p.daysUntilExpiry !== null ? translatePortalTemplate('Active · {{days}} left', { days: formatAdminDayCount(p.daysUntilExpiry) }) : translatePortalText('Active')}
                         </span>
                       )
                     ) : p.status === 'Awaiting Payment' ? (
@@ -486,13 +799,18 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                   </div>
                   <div className="sticky end-0 z-[1] flex justify-end gap-1.5 whitespace-nowrap bg-white ps-2 shadow-[-12px_0_12px_-12px_rgba(15,23,42,0.18)]">
                     {p.status === 'Pending' ? (<>
-                      <button onClick={() => approve(p)} className="btn-admin !py-1.5 !px-2.5 !text-[11px]"><Check size={12} /> {translatePortalText("Approve")}</button>
+                      <button onClick={() => approve(p)} disabled={!!checkingId} className="btn-admin !py-1.5 !px-2.5 !text-[11px] disabled:opacity-60"><Check size={12} /> {translatePortalText(checkingId === p.id ? 'Checking…' : 'Approve')}</button>
                       <button onClick={() => reject(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={translatePortalText("Reject")}><X size={13} /></button>
                     </>) : p.status === 'Awaiting Payment' ? (<>
                       <button onClick={() => sendReminder(p)} className="btn-admin !py-1.5 !px-2.5 !text-[11px] !bg-amber-600 !hover:bg-amber-700" title={translatePortalText("Send payment reminder")}><Bell size={12} /> {translatePortalText("Remind")}</button>
                       <button onClick={() => reject(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={translatePortalText("Reject")}><X size={13} /></button>
                     </>) : p.status === 'Rejected' || p.status === 'Incomplete' ? (
-                      <span className="text-[11px] font-semibold text-slate-400">{translatePortalText(p.status === 'Rejected' ? 'Waiting for resubmission' : 'Not submitted')}</span>
+                      <span className="text-[11px] font-semibold text-slate-400">{translatePortalText(p.status === 'Rejected' ? 'Waiting for them to apply again' : 'Not submitted')}</span>
+                    ) : p.status === 'Deleted by user' ? (
+                      <span className="text-[11px] font-semibold text-slate-400" title={translatePortalText('Deleted by its owner — records kept, cannot be reactivated')}>{p.deletedAt ? formatPortalDate(p.deletedAt) : translatePortalText('Deleted')}</span>
+                    ) : p.status === 'Blocked' ? (
+                      // See the card view: neither action would restore the login.
+                      <span className="text-[11px] font-semibold text-slate-400" title={translatePortalText('Account deactivated — restore it from Users')}>{translatePortalText('Account deactivated')}</span>
                     ) : p.status === 'Suspended' ? (<>
                       <button onClick={() => reactivate(p)} className="btn-admin !py-1.5 !px-2.5 !text-[11px]"><ShieldCheck size={12} /> {translatePortalText(" Reactivate")}</button>
                       <button onClick={() => sendReminder(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 hover:bg-amber-100" title={translatePortalText("Send reminder")}><Bell size={13} /></button>
@@ -500,7 +818,8 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                       {(p.isExpiringSoon || p.isExpired || p.paymentModel === 'subscription') && (
                         <button onClick={() => sendReminder(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100" title={translatePortalText("Send subscription reminder")}><Bell size={13} /></button>
                       )}
-                      <button onClick={() => reactivate(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100" title={translatePortalText("Verify")}><ShieldCheck size={13} /></button>
+                      {/* Opens the documents — see the card view for why it no longer re-approves. */}
+                      <button onClick={() => openDetail(p.raw)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100" title={translatePortalText("Review and verify their documents")}><ShieldCheck size={13} /></button>
                       <button onClick={() => suspend(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 hover:bg-amber-100" title={translatePortalText("Suspend")}><Ban size={13} /></button>
                     </>)}
                     <button onClick={() => openDetail(p.raw)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText("Documents")}><FileCheck2 size={13} /></button>
@@ -509,7 +828,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
               ))}
               {list.length === 0 && (tf.activeCount > 0
                 ? <NoFilterMatches noun="providers" onClear={tf.clear} />
-                : <div className="py-14 text-center text-sm text-slate-400">{translatePortalText("No ")}{cfg.name.toLowerCase()} {translatePortalText(" providers in “")}{filter}”.</div>)}
+                : <div className="py-14 text-center text-sm text-slate-400">{filter === 'All' ? translatePortalText('No providers yet. Use Invite provider to bring one in.') : translatePortalTemplate('No providers under “{{filter}}” right now.', { filter: translatePortalText(filter) })}</div>)}
             </div>
           </div>
           <TablePagination state={tf} noun="providers" />
@@ -517,7 +836,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
       )}
 
       {/* detail modal */}
-      <Modal open={!!detail} onClose={() => setDetail(null)} title={detail ? `${detail.business?.businessName || detail.name}` : ''} wide>
+      <Modal open={!!detail} onClose={() => setDetail(null)} title={detail ? `${businessNameOf(detail.business) || detail.name}` : ''} wide>
         {detail && (
           <div className="space-y-4 text-sm">
             {/* Everything about this provider — listings, bookings, money,
@@ -540,27 +859,30 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
               </button>
             </div>
 
+            {/* Plan & pricing: what they are on, what they pay right now and
+                why, any scheduled change and their offers — with Change plan
+                and Give discount / offer. Replaces the "Subscription &
+                Lifecycle Health" card, keeping its reminder and its line of
+                model / status / expiry. A change reloads the directory row. */}
             {detail && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700">
-                    <Bell size={18} />
-                  </div>
-                  <div>
-                    <p className="text-xs font-extrabold text-amber-950">{translatePortalText("Subscription & Lifecycle Health")}</p>
-                    <p className="text-[11px] text-amber-800">
-                      {translatePortalText("Model:")} <span className="font-bold">{translatePortalText(detail.onboarding?.billingModel || 'subscription')}</span> · {translatePortalText("Status:")} <span className="font-bold">{translatePortalText(detail.onboarding?.status || 'approved')}</span>
-                      {detail.onboarding?.subscriptionExpiry ? ` · ${translatePortalText('Expires:')} ${formatPortalDate(new Date(detail.onboarding.subscriptionExpiry))}` : ''}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => sendReminder({ id: detail._id || detail.id, name: detail.business?.businessName || detail.name, owner: detail.name, raw: detail })}
-                  className="btn-admin !py-1.5 !px-3 !text-xs !bg-amber-600 hover:!bg-amber-700 shrink-0"
-                >
-                  <Bell size={13} className="me-1" /> {translatePortalText("Send Reminder")}
-                </button>
-              </div>
+              <PlanPricingPanel
+                providerId={detail._id || detail.id}
+                onChanged={() => { void load() }}
+                facts={<>
+                  {/* No `|| 'subscription'` / `|| 'approved'`: an account with
+                      no onboarding record was shown as an approved subscriber. */}
+                  {translatePortalText("How they pay:")} <span className="font-bold">{translatePortalText(planModelLabel(detail.onboarding))}</span> · {translatePortalText("Status:")} <span className="font-bold">{applicationStatusLabel(detail.onboarding?.status || 'incomplete')}</span>
+                  {detail.onboarding?.subscriptionExpiry ? ` · ${translatePortalText('Expires:')} ${formatPortalDate(new Date(detail.onboarding.subscriptionExpiry))}` : ''}
+                </>}
+                actions={
+                  <button
+                    onClick={() => sendReminder({ id: detail._id || detail.id, name: businessNameOf(detail.business) || detail.name, owner: detail.name, raw: detail })}
+                    className="btn-admin !py-1.5 !px-3 !text-xs !bg-amber-600 hover:!bg-amber-700 shrink-0"
+                  >
+                    <Bell size={13} className="me-1" /> {translatePortalText("Send Reminder")}
+                  </button>
+                }
+              />
             )}
 
             {cfg.slug === 'boat' && (
@@ -568,9 +890,9 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                 <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3.5 flex items-center gap-3">
                   <span className="text-2xl">🤿</span>
                   <div className="flex-1 min-w-0">
-                    <p className="text-xs font-extrabold text-sky-950">{translatePortalText("Scuba Diver Operator Account")}</p>
+                    <p className="text-xs font-extrabold text-sky-950">{translatePortalText("Scuba diving business")}</p>
                     <p className="text-[11px] text-sky-700">
-                      {translatePortalText("Document-free account · Permitted to create diving trips and excursions only. No commercial boat registry or commercial trade licence documents are required.")}
+                      {translatePortalText("No documents needed. They can only list diving trips, so they do not need a boat registration or a trade licence.")}
                     </p>
                   </div>
                   <span className="rounded-full bg-sky-600 px-2.5 py-0.5 text-[10px] font-black text-white shrink-0 shadow-sm">
@@ -581,9 +903,9 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 flex items-center gap-3">
                   <span className="text-2xl">⛵</span>
                   <div className="flex-1 min-w-0">
-                    <p className="text-xs font-extrabold text-emerald-950">{translatePortalText("Standard Boat Charter Provider")}</p>
+                    <p className="text-xs font-extrabold text-emerald-950">{translatePortalText("Boat rental business")}</p>
                     <p className="text-[11px] text-emerald-700">
-                      {translatePortalText("Commercial charter provider with full document verification (Trade Licence, Registration, Commercial Marine Insurance).")}
+                      {translatePortalText("Rents out boats and trips. Their trade licence, boat registration and marine insurance must all be checked.")}
                     </p>
                   </div>
                   <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white shrink-0 shadow-sm">
@@ -596,49 +918,55 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
             <div className="grid grid-cols-2 gap-2 text-xs">
               {[
                 ['Owner', detail.name], ['Email', detail.email],
-                ['Business Name', detail.business?.businessName || '—'],
-                ['Operator Type', detail.providerKind === 'scuba_diver' ? '🤿 Scuba Diver (No docs)' : (cfg.slug === 'boat' ? '⛵ Boat Charter Provider' : (detail.role || '').replace(/_/g, ' '))],
+                ['Business Name', businessNameOf(detail.business) || '—'],
+                ['Type of business', detail.providerKind === 'scuba_diver' ? '🤿 Scuba diver (no documents needed)' : (cfg.slug === 'boat' ? '⛵ Boat Charter Provider' : providerRoleLabel(detail.role))],
+                ...(cfg.slug === 'maintenance' ? [['Service type', (detail.maintenanceCategories?.length
+                  ? (detail.maintenanceCategories as string[]).map((k) => maintCategoryName(maintCategoryOf(k, maintCategories.all))).join(' + ')
+                  : '—')]] : []),
                 ['Phone', detail.business?.contactNumber || '—'],
-                ['Country', detail.business?.country || '—'], ['City', detail.business?.city || '—'],
-                ['Billing Model', planModelLabel(detail.onboarding)],
-                ['Package', providerPlanLabel(detail.onboarding)],
-                ['Provider Role', (detail.onboarding?.providerType || detail.role || '').replace(/_/g, ' ')],
-                ['Status', detail.onboarding?.status || 'incomplete'],
+                ['Country', detail.business?.country || '—'], ['City', placeLabel(detail.business?.city) || '—'],
+                ['How they pay BoatPro', planModelLabel(detail.onboarding)],
+                ['Package', [providerPlanLabel(detail.onboarding), packageTermMismatch(detail.onboarding)].filter(Boolean).join(' — ')],
+                ['Provider type', providerRoleLabel(detail.onboarding?.providerType || detail.role)],
+                ['Status', applicationStatusLabel(detail.onboarding?.status || 'incomplete')],
                 ['Submitted', detail.onboarding?.submittedAt ? formatPortalDate(new Date(detail.onboarding.submittedAt)) : '—'],
                 // A diver holds no paperwork at all, so the question never applies.
                 ...(detail.providerKind === 'scuba_diver' ? [] : [['VAT certificate', vatCertificateLabel(detail.business?.hasVatCertificate ?? registration?.business?.hasVatCertificate)]]),
               ].map(([l, v]) => (
-                <div key={l as string} className="rounded-xl bg-sand px-3 py-2.5"><p className="text-[10px] font-bold uppercase text-slate-400">{translatePortalText(l)}</p><p className="font-bold text-deep-900 break-all">{translatePortalText(String(v))}</p></div>
+                <div key={l as string} className="rounded-xl bg-sand px-3 py-2.5"><p className="text-[10px] font-bold uppercase text-slate-400">{translatePortalText(l)}</p><p className="font-bold text-deep-900 break-all">{l === 'Email' || l === 'Phone' ? <bdi dir="ltr">{String(v)}</bdi> : translatePortalText(String(v))}</p></div>
               ))}
             </div>
-            {detail.business?.address && <div><p className="label">{translatePortalText("Address")}</p><p className="rounded-xl border border-slate-100 p-3 text-slate-600">{detail.business.address}</p></div>}
+            {/* A pin saved as the address is said to be one, with its numbers
+                beside it for whoever needs to look it up. */}
+            {detail.business?.address && <div><p className="label">{translatePortalText("Address")}</p><p className="rounded-xl border border-slate-100 p-3 text-slate-600">{isCoordinateText(detail.business.address) ? <>{translatePortalText('Location pinned on the map — no street address')} <span className="ms-1 font-mono text-[11px] text-slate-400" dir="ltr">{detail.business.address}</span></> : detail.business.address}</p></div>}
             {detail.business?.description && <div><p className="label">{translatePortalText("About")}</p><p className="rounded-xl border border-slate-100 p-3 text-slate-600">{detail.business.description}</p></div>}
 
-            {regLoading && <p className="text-xs text-slate-400">{translatePortalText("Loading full registration…")}</p>}
+            {regLoading && <p className="text-xs text-slate-400">{translatePortalText("Loading their application…")}</p>}
+            {regError && <LoadError message={regError} onRetry={() => openDetail(detail)} />}
 
             {registration && (
               <div className="space-y-3 border-t border-slate-100 pt-4">
-                <p className="label">{translatePortalText("Full registration")} ({translatePortalText(registration.status)})</p>
+                <p className="label">{translatePortalText("Application details")} ({applicationStatusLabel(registration.status)})</p>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   {[
-                    ['Business type', registration.business?.category], ['CR number', registration.business?.crNumber],
+                    ['Business type', registration.business?.category ? translatePortalText(humanizeKey(registration.business.category)) : undefined], ['Commercial registration (CR) number', registration.business?.crNumber],
                     ['VAT number', registration.business?.vatNumber], ['Region', registration.entity?.region],
-                    ['Capacity — pontoons', registration.capacity?.numPontoons], ['Capacity — berths', registration.capacity?.totalBerths],
-                    ['Payment model', registration.payment?.billingModel],
+                    ['Number of pontoons', registration.capacity?.numPontoons], ['Number of berths', registration.capacity?.totalBerths],
+                    ['How they pay BoatPro', registration.payment?.billingModel ? billingModelLabel(registration.payment.billingModel) : undefined],
                     // Present only when the provider came in on an admin's
                     // link, and the one field that explains why they were
                     // never asked to pick a plan.
-                    ['Invite plan code', registration.payment?.inviteCode],
+                    ['Invite code used', registration.payment?.inviteCode],
                     ['Bank', registration.bank?.bankName],
                     ['Emergency contact', registration.emergency?.contactNumber], ['Responsible person', registration.emergency?.responsiblePersonName],
                   ].filter(([, v]) => v !== undefined && v !== null && v !== '').map(([l, v]) => (
-                    <div key={l as string} className="rounded-xl bg-sand px-3 py-2.5"><p className="text-[10px] font-bold uppercase text-slate-400">{l}</p><p className="font-bold text-deep-900">{String(v)}</p></div>
+                    <div key={l as string} className="rounded-xl bg-sand px-3 py-2.5"><p className="text-[10px] font-bold uppercase text-slate-400">{translatePortalText(String(l))}</p><p className="font-bold text-deep-900">{l === 'Commercial registration (CR) number' || l === 'VAT number' || l === 'Invite code used' || l === 'Emergency contact' ? <bdi dir="ltr">{String(v)}</bdi> : String(v)}</p></div>
                   ))}
                 </div>
               </div>
             )}
 
-            {!regLoading && (() => {
+            {!regLoading && !regError && (() => {
               const groupedDocs: Record<string, any[]> = {};
               regDocs.forEach(d => {
                 const type = d.docType || 'other';
@@ -649,7 +977,10 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
               
               return (
                 <div className="space-y-3 border-t border-slate-100 pt-4">
-                  {!detail.isDiver && <RequiredDocsChecklist checklist={docChecklist} />}
+                  {/* `detail` is the API record, which has no `isDiver` — that is
+                      on the directory row — so divers were shown a checklist of
+                      documents they never owe. */}
+                  {detail.providerKind !== 'scuba_diver' && <RequiredDocsChecklist checklist={docChecklist} />}
                   <DocumentFindingsSummary review={docReview} />
                   <div className="flex items-center justify-between">
                     <p className="label">{translatePortalText("Verification Documents")} ({formatPortalNumber(regDocs.length)})</p>
@@ -673,13 +1004,13 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-2">
                                   <a href={fileUrl(latest.fileUrl)} target="_blank" rel="noreferrer" className="truncate font-extrabold text-[13px] text-deep-900 hover:text-teal-600 flex items-center gap-1">
-                                    {latest.label || latest.docType.replace(/_/g, ' ')}
+                                    {latest.label || translatePortalText(latest.docType.replace(/_/g, ' '))}
                                     <ExternalLink size={12} className="text-slate-400" />
                                   </a>
                                   <ABadge dot={latest.status === 'approved'}>{translatePortalText(latest.status.replace(/_/g, ' '))}</ABadge>
                                 </div>
                                 <p className="text-[11px] text-slate-400 truncate">
-                                  {latest.fileName || 'Document upload'} {latest.uploadedAt ? `· ${formatPortalDate(new Date(latest.uploadedAt))}` : ''}
+                                  {latest.fileName || translatePortalText('Document upload')} {latest.uploadedAt ? `· ${formatPortalDate(new Date(latest.uploadedAt))}` : ''}
                                 </p>
                               </div>
                             </div>
@@ -709,7 +1040,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                                   <button onClick={() => verifyDoc(latest._id, 'approved')} className="btn-admin !py-1 !px-2.5 !text-[11px]"><Check size={12} /> {translatePortalText(" Approve")}</button>
                                   {/* Neither approve nor reject: reopens the step with a reason. */}
                                   <button
-                                    onClick={() => setReuploadFor({ id: latest._id, label: latest.label || latest.docType.replace(/_/g, ' '), provider: detail?.business?.businessName || detail?.name })}
+                                    onClick={() => setReuploadFor({ id: latest._id, label: latest.label || translatePortalText(latest.docType.replace(/_/g, ' ')), provider: businessNameOf(detail?.business) || detail?.name })}
                                     className="btn-ghost !py-1 !px-2.5 !text-[11px] !text-amber-600 border border-amber-200 bg-white hover:!bg-amber-50"
                                     title={translatePortalText("Ask the provider to upload this one again")}
                                   >
@@ -755,7 +1086,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                                 if (!val) return null;
                                 return (
                                   <div key={k} className="rounded-xl bg-white border border-slate-100 p-2 text-xs">
-                                    <p className="text-[10px] font-bold uppercase text-slate-400 truncate">{f?.label || k.replace(/_/g, ' ')}</p>
+                                    <p className="text-[10px] font-bold uppercase text-slate-400 truncate">{f?.label ? translatePortalText(f.label) : translatePortalText(k.replace(/_/g, ' '))}</p>
                                     <p className="font-extrabold text-deep-900 truncate mt-0.5">{String(val)}</p>
                                   </div>
                                 );
@@ -786,7 +1117,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                                     <span>{translatePortalText("Version")} {formatPortalNumber(history.length - i)}</span>
                                     <ABadge>{translatePortalText(hd.status.replace(/_/g, ' '))}</ABadge>
                                   </a>
-                                  <span className="text-slate-500 text-[10.5px] truncate max-w-[250px]">{hd.aiFeedback || hd.rejectionReason || 'Superseded'}</span>
+                                  <span className="text-slate-500 text-[10.5px] truncate max-w-[250px]">{hd.aiFeedback || hd.rejectionReason || translatePortalText('Superseded')}</span>
                                 </div>
                               ))}
                             </div>
@@ -848,10 +1179,10 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
 
 // ══════════ PROVIDER LISTINGS (kind-specific) ══════════
 function providerName(p: any): string {
-  if (!p) return 'Unknown provider'
+  if (!p) return translatePortalText('Unknown provider')
   // A bare id means the owner was not populated — never print it as a name.
-  if (typeof p === 'string') return 'Unknown provider'
-  return p.business?.businessName || p.name || 'Unknown provider'
+  if (typeof p === 'string') return translatePortalText('Unknown provider')
+  return businessNameOf(p.business) || p.name || translatePortalText('Unknown provider')
 }
 
 /**
@@ -892,19 +1223,19 @@ function marinaListingState(m: any): MarinaListingState {
  * relist one they took down. Approval is decided on the vertical's Approvals
  * page, where the documents are — so an unapproved listing links there.
  */
-function ListingActions({ state, onListed, reviewPath, hideHint }: {
-  state: MarinaListingState; onListed: (listed: boolean) => void; reviewPath: string; hideHint: string
+function ListingActions({ state, onListed, reviewPath, hideHint, busy }: {
+  state: MarinaListingState; onListed: (listed: boolean) => void; reviewPath: string; hideHint: string; busy?: boolean
 }) {
   const nav = useNavigate()
   if (state === 'Listed') {
     return (
-      <button onClick={() => onListed(false)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px] !text-rose-500" title={translatePortalText(hideHint)}>
+      <button onClick={() => onListed(false)} disabled={busy} className="btn-ghost !py-1.5 !px-2.5 !text-[11px] !text-rose-500 disabled:opacity-60" title={translatePortalText(hideHint)}>
         <Ban size={12} /> {translatePortalText('Take down')}
       </button>
     )
   }
   if (state === 'Taken down') {
-    return <button onClick={() => onListed(true)} className="btn-admin !py-1.5 !px-2.5 !text-[11px]"><RotateCcw size={12} /> {translatePortalText('Relist')}</button>
+    return <button onClick={() => onListed(true)} disabled={busy} className="btn-admin !py-1.5 !px-2.5 !text-[11px] disabled:opacity-60"><RotateCcw size={12} /> {translatePortalText('Relist')}</button>
   }
   if (state === 'Unpublished') return null
   return (
@@ -973,40 +1304,104 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
   const [view, setView] = useState<'card' | 'table'>('table')
   const [items, setItems] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // The API pages at 100. Only the first page was ever read, with nothing to
+  // say there were more — a vertical's 101st listing simply did not exist here.
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [moreLoading, setMoreLoading] = useState(false)
+  const loadSeq = useRef(0)
 
   const typeParam = cfg.kind === 'Boat' ? 'boat' : cfg.kind === 'Marina' ? 'marina' : cfg.kind === 'Fuel' ? 'fuel' : 'maintenance-catalogue'
+  /**
+   * Maintenance only: one category's menu (workshop, ramp, …) and packages or
+   * add-ons. Filtered on the server so paging stays honest.
+   */
+  const maintCategories = useMaintCategories()
+  const [menuCategory, setMenuCategory] = useState('')
+  const [menuKind, setMenuKind] = useState<'' | 'package' | 'add_on'>('')
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  /** Pages 1..`upTo`, so a refresh after an action keeps what was scrolled to. */
+  const load = useCallback(async (upTo = 1) => {
+    const seq = ++loadSeq.current
+    setLoadError(null)
+    const maintFilters = cfg.kind === 'Maintenance'
+      ? { ...(menuCategory ? { serviceCategory: menuCategory } : {}), ...(menuKind ? { kind: menuKind } : {}) }
+      : {}
     try {
-      const res = await adminPortalApi.listings({ type: typeParam, limit: 100 })
-      setItems(res.data.items)
-    } catch {
-      toast(translatePortalText(`Could not load ${cfg.listLabel}`), 'warn')
+      const pages = await Promise.all(Array.from({ length: upTo }, (_, i) => adminPortalApi.listings({ type: typeParam, limit: 100, page: i + 1, ...maintFilters })))
+      if (seq !== loadSeq.current) return
+      setItems(pages.flatMap(r => r.data.items))
+      setTotal(pages[0]?.data.pagination?.total ?? 0)
+      setPage(upTo)
+    } catch (e) {
+      if (seq !== loadSeq.current) return
+      // An error, said as one — it used to fall through to "No … yet.".
+      setLoadError(translatePortalText(e instanceof Error ? e.message : `Could not load ${cfg.listLabel}`))
     } finally {
-      setLoading(false)
+      if (seq === loadSeq.current) { setLoading(false); setMoreLoading(false) }
     }
-  }, [typeParam, cfg.listLabel])
-  useEffect(() => { load() }, [load])
+  }, [typeParam, cfg.listLabel, cfg.kind, menuCategory, menuKind])
+  useEffect(() => { setLoading(true); setItems([]); setTotal(0); load(1) }, [load])
+
+  /*
+    Take down / relist, asked first and run once.
+
+    These hide a listing from every customer, and fired on a single click with
+    nothing to stop a second one — two quick clicks sent two requests and two
+    toasts. Relisting is the undo, so it does not ask; taking down does.
+  */
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const runListingChange = async (id: string, call: () => Promise<unknown>, done: string, failed: string, warn: boolean) => {
+    if (busyId) return
+    setBusyId(id)
+    try {
+      await call()
+      toast(done, warn ? 'warn' : undefined)
+      load(page)
+    } catch (e) {
+      toast(translatePortalText(e instanceof Error && e.message ? e.message : failed), 'warn')
+      load(page) // the row may have changed under us
+    } finally {
+      setBusyId(null)
+    }
+  }
+  const confirmTakeDown = (name: string, run: () => Promise<unknown>) =>
+    confirmAndRun({
+      title: translatePortalTemplate('Take down {{name}}?', { name }),
+      body: 'Customers stop seeing it and cannot book it until it is relisted. Existing bookings are kept.',
+      confirmLabel: 'Take down',
+      busyLabel: 'Taking down...',
+      danger: true,
+      run,
+      error: 'Could not take this listing down. Please try again.',
+    })
 
   // Taking a boat down is operational (`status`), not an approval decision —
   // those are made on Boat Approvals. It used to read "rejected" / "approved".
   // The "Feature" toggle that sat beside it is gone: `Boat.featured` is read by
   // no customer screen; paid promotion is Featured Listings.
   const setBoatStatus = (b: any, status: 'active' | 'out_of_service') => {
-    adminPortalApi.updateBoatListing(b.id || b._id, { status }).then(() => { toast(translatePortalTemplate(status === 'active' ? '{{name}} is listed again' : '{{name}} taken down', { name: b.name }), status === 'active' ? undefined : 'warn'); load() }).catch(() => toast(translatePortalText('Could not update listing'), 'warn'))
+    const call = () => adminPortalApi.updateBoatListing(b.id || b._id, { status })
+    if (status === 'active') return runListingChange(b.id || b._id, call, translatePortalTemplate('{{name}} is listed again', { name: b.name }), 'Could not update listing', false)
+    confirmTakeDown(b.name, call).then(r => { if (r) { toast(translatePortalTemplate('{{name}} taken down', { name: b.name }), 'warn') } load(page) })
   }
   // Taking a marina down or relisting it is `isActive`. Verifying one is not —
   // that is Marina Approvals, which checks it is complete and publishes it.
   const setMarinaListed = (m: any, listed: boolean) => {
-    adminPortalApi.updateMarinaListing(m.id || m._id, { isActive: listed }).then(() => { toast(translatePortalTemplate(listed ? '{{name}} is listed again' : '{{name}} taken down', { name: m.name }), listed ? undefined : 'warn'); load() }).catch(() => toast(translatePortalText('Could not update listing'), 'warn'))
+    const call = () => adminPortalApi.updateMarinaListing(m.id || m._id, { isActive: listed })
+    if (listed) return runListingChange(m.id || m._id, call, translatePortalTemplate('{{name}} is listed again', { name: m.name }), 'Could not update listing', false)
+    confirmTakeDown(m.name, call).then(r => { if (r) { toast(translatePortalTemplate('{{name}} taken down', { name: m.name }), 'warn') } load(page) })
   }
   // Take down / relist is `isActive`; approving a station is Station Approvals.
   const setStationListed = (s: any, listed: boolean) => {
-    adminPortalApi.updateFuelStationListing(s._id || s.id, { isActive: listed }).then(() => { toast(translatePortalTemplate(listed ? '{{name}} is listed again' : '{{name}} taken down', { name: s.name }), listed ? undefined : 'warn'); load() }).catch(() => toast(translatePortalText('Could not update station'), 'warn'))
+    const call = () => adminPortalApi.updateFuelStationListing(s._id || s.id, { isActive: listed })
+    if (listed) return runListingChange(s._id || s.id, call, translatePortalTemplate('{{name}} is listed again', { name: s.name }), 'Could not update station', false)
+    confirmTakeDown(s.name, call).then(r => { if (r) { toast(translatePortalTemplate('{{name}} taken down', { name: s.name }), 'warn') } load(page) })
   }
   const toggleServiceStatus = (s: any) => {
-    adminPortalApi.updateMaintenanceServiceListing(s._id || s.id, { status: s.status === 'active' ? 'paused' : 'active' }).then(() => { toast(translatePortalText(`${s.name} ${s.status === 'active' ? 'paused' : 'activated'}`)); load() }).catch(() => toast(translatePortalText('Could not update service'), 'warn'))
+    const next = s.status === 'active' ? 'paused' : 'active'
+    runListingChange(s._id || s.id, () => adminPortalApi.updateMaintenanceServiceListing(s._id || s.id, { status: next }), translatePortalText(`${s.name} ${next === 'paused' ? 'paused' : 'activated'}`), 'Could not update service', next === 'paused')
   }
 
   if (loading) return <PageWrap><AdminHeader title={translatePortalText(cfg.listLabel)} sub={translatePortalText(cfg.listSub)} icon={cfg.icon} /><CardGridSkeleton count={6} /></PageWrap>
@@ -1016,7 +1411,27 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
       <AdminHeader title={cfg.listLabel} sub={cfg.listSub} icon={cfg.icon}
         actions={<ViewToggle view={view} onChange={setView} />} />
 
-      {items.length === 0 && <div className="rounded-2xl border border-dashed border-slate-200 py-14 text-center text-sm text-slate-400">{translatePortalText("No ")}{cfg.listLabel.toLowerCase()} {translatePortalText(" yet.")}</div>}
+      {cfg.kind === 'Maintenance' && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">{translatePortalText('Category:')}</span>
+          {[{ key: '', label: translatePortalText('All') }, ...maintCategories.all.map((c) => ({ key: c.key, label: maintCategoryName(c) }))].map((c) => (
+            <button key={c.key || 'all'} onClick={() => setMenuCategory(c.key)}
+              className={`rounded-xl px-3 py-1 text-xs font-extrabold transition ${menuCategory === c.key ? 'bg-violet-100 text-violet-800 ring-2 ring-violet-400' : 'bg-sand text-slate-600 hover:bg-slate-200'}`}>
+              {c.label}
+            </button>
+          ))}
+          <span className="ms-2 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">{translatePortalText('Type')}</span>
+          {([['', 'All'], ['package', 'Packages'], ['add_on', 'Add-ons']] as const).map(([k, label]) => (
+            <button key={k || 'all'} onClick={() => setMenuKind(k)}
+              className={`rounded-xl px-3 py-1 text-xs font-extrabold transition ${menuKind === k ? 'bg-violet-100 text-violet-800 ring-2 ring-violet-400' : 'bg-sand text-slate-600 hover:bg-slate-200'}`}>
+              {translatePortalText(label)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {loadError && <LoadError message={loadError} onRetry={() => { setLoading(true); load(1) }} />}
+      {!loadError && items.length === 0 && <div className="rounded-2xl border border-dashed border-slate-200 py-14 text-center text-sm text-slate-400">{translatePortalTemplate('No {{label}} yet.', { label: translatePortalText(cfg.listLabel).toLowerCase() })}</div>}
 
       {/* ── BOAT ── */}
       {cfg.kind === 'Boat' && items.length > 0 && view === 'card' && (
@@ -1030,7 +1445,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                 <div className="absolute inset-0 bg-gradient-to-t from-deep-950/80 via-deep-950/15 to-transparent" />
                 <span className="absolute end-2 top-2"><ABadge dot={state !== 'Listed'}>{translatePortalText(state)}</ABadge></span>
                 <div className="absolute bottom-2 start-3 text-white">
-                  <p className="font-display text-[16px] font-extrabold">{b.name} <span className="text-[11px] font-semibold text-white/70">{b.lengthFt ? `${formatPortalNumber(b.lengthFt)} ft` : ''}</span></p>
+                  <p className="font-display text-[16px] font-extrabold">{b.name} <span className="text-[11px] font-semibold text-white/70">{b.lengthFt ? `${formatPortalNumber(b.lengthFt)} ${translatePortalText('ft')}` : ''}</span></p>
                   <p className="text-[11px] text-white/70">{b.category ? `${translatePortalText(b.category)} · ` : ''}{providerName(b.providerId)}</p>
                 </div>
               </div>
@@ -1038,7 +1453,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                 <div className="text-xs font-bold text-deep-900">{boatTripsLabel(b)}</div>
                 <div className="text-[11px] text-slate-400">{b.rating ? `${formatPortalNumber(b.rating, { maximumFractionDigits: 1 })}★${b.reviewCount ? ` (${formatPortalNumber(b.reviewCount)})` : ''}` : translatePortalText('No ratings yet')}</div>
                 <div className="ms-auto flex gap-1.5">
-                  <ListingActions state={state} onListed={(on) => setBoatStatus(b, on ? 'active' : 'out_of_service')} reviewPath="/admin/boat/approvals" hideHint="Hide this boat from customers" />
+                  <ListingActions state={state} onListed={(on) => setBoatStatus(b, on ? 'active' : 'out_of_service')} reviewPath="/admin/boat/approvals" busy={!!busyId} hideHint="Hide this boat from customers" />
                 </div>
               </div>
             </motion.div>
@@ -1063,12 +1478,12 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                     <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{b.name}</p>{b.category && <p className="truncate text-[11px] text-slate-400">{translatePortalText(b.category)}</p>}</div>
                   </div>
                   <div className="truncate text-xs font-semibold text-slate-600">{providerName(b.providerId)}</div>
-                  <div className="text-center text-xs text-slate-500 whitespace-nowrap">{b.lengthFt ? `${formatPortalNumber(b.lengthFt)} ft` : '—'}</div>
+                  <div className="text-center text-xs text-slate-500 whitespace-nowrap">{b.lengthFt ? `${formatPortalNumber(b.lengthFt)} ${translatePortalText('ft')}` : '—'}</div>
                   <div className="text-right text-xs font-bold text-deep-900 whitespace-nowrap">{boatTripsLabel(b)}</div>
                   <div className="text-center text-xs font-bold text-emerald-600 whitespace-nowrap">{b.rating ? `${formatPortalNumber(b.rating, { maximumFractionDigits: 1 })}★` : '—'}{b.reviewCount ? <span className="ms-1 text-[10px] font-semibold text-slate-400">({formatPortalNumber(b.reviewCount)})</span> : null}</div>
                   <div className="flex justify-center whitespace-nowrap"><ABadge dot={state !== 'Listed'}>{translatePortalText(state)}</ABadge></div>
                   <div className="flex justify-end gap-1.5 whitespace-nowrap">
-                    <ListingActions state={state} onListed={(on) => setBoatStatus(b, on ? 'active' : 'out_of_service')} reviewPath="/admin/boat/approvals" hideHint="Hide this boat from customers" />
+                    <ListingActions state={state} onListed={(on) => setBoatStatus(b, on ? 'active' : 'out_of_service')} reviewPath="/admin/boat/approvals" busy={!!busyId} hideHint="Hide this boat from customers" />
                   </div>
                 </motion.div>
               )})}
@@ -1091,10 +1506,10 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                     <p className="truncate font-display text-[15px] font-extrabold text-deep-900">⚓ {m.name}</p>
                     <ABadge dot={state !== 'Listed'}>{translatePortalText(state)}</ABadge>
                   </div>
-                  <p className="truncate text-[11px] text-slate-400">{[m.city || m.region, providerName(m.owner)].filter(Boolean).join(' · ')}</p>
+                  <p className="truncate text-[11px] text-slate-400">{[placeLabel(m.city, m.region, m.address), providerName(m.owner)].filter(Boolean).join(' · ')}</p>
                   <p className="mt-1 text-[11px] font-semibold text-slate-600">{marinaBerthsLabel(m)} · {m.rating ? ratingLabel(m) : translatePortalText('No ratings yet')}</p>
                   <div className="mt-3 flex gap-1.5">
-                    <ListingActions state={state} onListed={(on) => setMarinaListed(m, on)} reviewPath="/admin/marina/approvals" hideHint="Hide this marina from customers" />
+                    <ListingActions state={state} onListed={(on) => setMarinaListed(m, on)} reviewPath="/admin/marina/approvals" busy={!!busyId} hideHint="Hide this marina from customers" />
                   </div>
                 </div>
               </div>
@@ -1117,10 +1532,10 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                   className="grid grid-cols-[20fr_16fr_10fr_14fr_9fr_13fr_140px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0">
                   <div className="flex items-center gap-3 min-w-0">
                     <Img src={m.images?.[0] || listingPhoto(m.name, 'marina')} className="h-10 w-10 shrink-0 rounded-xl object-cover ring-1 ring-slate-200" />
-                    <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{m.name}</p>{m.nameAr && <p className="truncate text-[11px] text-slate-400" dir="rtl">{m.nameAr}</p>}</div>
+                    <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{(isPortalArabic() && m.nameAr?.trim()) || m.name}</p>{m.nameAr && !isPortalArabic() && <p className="truncate text-[11px] text-slate-400" dir="rtl">{m.nameAr}</p>}</div>
                   </div>
                   <div className="truncate text-xs font-semibold text-slate-600">{providerName(m.owner)}</div>
-                  <div className="truncate text-xs text-slate-500">{m.city || m.region || '—'}</div>
+                  <div className="truncate text-xs text-slate-500">{placeLabel(m.city, m.region) || '—'}</div>
                   <div className="text-right text-xs font-bold text-deep-900 whitespace-nowrap">
                     {marinaBerthsLabel(m)}
                     {m.occupancyPct != null && <p className="text-[10px] font-semibold text-slate-400">{formatPortalPercent(m.occupancyPct)} {translatePortalText('full')}</p>}
@@ -1128,7 +1543,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                   <div className="text-center text-xs font-bold text-emerald-600 whitespace-nowrap">{ratingLabel(m)}</div>
                   <div className="flex justify-center whitespace-nowrap"><ABadge dot={state !== 'Listed'}>{translatePortalText(state)}</ABadge></div>
                   <div className="flex justify-end gap-1.5 whitespace-nowrap">
-                    <ListingActions state={state} onListed={(on) => setMarinaListed(m, on)} reviewPath="/admin/marina/approvals" hideHint="Hide this marina from customers" />
+                    <ListingActions state={state} onListed={(on) => setMarinaListed(m, on)} reviewPath="/admin/marina/approvals" busy={!!busyId} hideHint="Hide this marina from customers" />
                   </div>
                 </motion.div>
               )})}
@@ -1150,7 +1565,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                 <Img src={s.images?.[0] || listingPhoto(s.name, 'fuel')} className="h-full w-full" />
                 <div className="absolute inset-0 bg-gradient-to-t from-deep-950/80 to-transparent" />
                 <span className="absolute end-2 top-2"><ABadge dot={state !== 'Listed'}>{translatePortalText(state)}</ABadge></span>
-                <div className="absolute bottom-2 start-3 text-white"><p className="font-display text-[15px] font-extrabold">⛽ {s.name}</p><p className="text-[10px] text-white/70">{[s.city || s.area || s.address, owner.text].filter(Boolean).join(' · ')}</p></div>
+                <div className="absolute bottom-2 start-3 text-white"><p className="font-display text-[15px] font-extrabold">⛽ {s.name}</p><p className="text-[10px] text-white/70">{[placeLabel(s.city, s.area, s.address), owner.text].filter(Boolean).join(' · ')}</p></div>
               </div>
               <div className="p-4">
                 <div className="grid grid-cols-2 gap-2 text-center">
@@ -1162,7 +1577,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                 </div>
                 {s.stockPct != null && <div className="mt-3"><AProgress pct={s.stockPct} /></div>}
                 <div className="mt-3 flex gap-1.5 border-t border-slate-100 pt-3">
-                  <ListingActions state={state} onListed={(on) => setStationListed(s, on)} reviewPath="/admin/fuel/approvals" hideHint="Hide this station from customers" />
+                  <ListingActions state={state} onListed={(on) => setStationListed(s, on)} reviewPath="/admin/fuel/approvals" busy={!!busyId} hideHint="Hide this station from customers" />
                 </div>
               </div>
             </motion.div>
@@ -1188,7 +1603,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                     <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{s.name}</p><p className="truncate text-[11px] text-slate-400">{fuelNamesLabel(s)}</p></div>
                   </div>
                   <div className={`truncate text-xs font-semibold ${owner.missing ? 'text-rose-600' : 'text-slate-600'}`}>{owner.text}</div>
-                  <div className="truncate text-xs text-slate-500">{s.city || s.area || s.address}</div>
+                  <div className="truncate text-xs text-slate-500" title={placeLabel(s.address) ?? undefined}>{placeLabel(s.city, s.area, s.address) || '—'}</div>
                   <div className="text-right text-[13px] font-extrabold text-deep-900 whitespace-nowrap">{fuelPriceLabel(s)}</div>
                   <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
                     {s.stockPct != null
@@ -1197,7 +1612,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                   </div>
                   <div className="flex justify-center whitespace-nowrap"><ABadge dot={state !== 'Listed'}>{translatePortalText(state)}</ABadge></div>
                   <div className="flex justify-end gap-1.5 whitespace-nowrap">
-                    <ListingActions state={state} onListed={(on) => setStationListed(s, on)} reviewPath="/admin/fuel/approvals" hideHint="Hide this station from customers" />
+                    <ListingActions state={state} onListed={(on) => setStationListed(s, on)} reviewPath="/admin/fuel/approvals" busy={!!busyId} hideHint="Hide this station from customers" />
                   </div>
                 </motion.div>
               )})}
@@ -1220,14 +1635,17 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
               {/* The trade, by name. The "jobs" and "★" chips beside it read
                   counters nothing maintains, so every service said "0 jobs · 0★". */}
               <div className="mt-3 flex flex-wrap gap-1.5">
-                <span className="chip bg-slate-100 text-slate-600 !text-[10px]">{translatePortalText(s.categoryLabel || s.category)}</span>
+                {s.serviceCategory && <MaintCategoryBadge category={maintCategoryOf(s.serviceCategory, maintCategories.all)} />}
+                <span className={`chip !text-[10px] ${s.kind === 'add_on' ? 'bg-amber-50 text-amber-700' : 'bg-violet-50 text-violet-700'}`}>{translatePortalText(s.kind === 'add_on' ? 'Add-on' : 'Package')}</span>
+                {/* The trade, when it has one — a ramp package's category is the badge. */}
+                {s.category && <span className="chip bg-slate-100 text-slate-600 !text-[10px]">{translatePortalText(s.categoryLabel || s.category)}</span>}
               </div>
               <div className="mt-3 grid grid-cols-2 gap-2 text-center">
                 <div className="rounded-xl bg-sand py-2"><p className="font-display text-sm font-extrabold text-deep-900">{servicePriceLabel(s)}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText("Starting price")}</p></div>
                 <div className="rounded-xl bg-sand py-2"><p className="font-display text-sm font-extrabold text-deep-900">{s.turnaroundLabel || '—'}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText("Turnaround")}</p></div>
               </div>
               <div className="mt-3 flex gap-1.5 border-t border-slate-100 pt-3">
-                <button onClick={() => toggleServiceStatus(s)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px]">{translatePortalText(s.status === 'active' ? 'Pause' : 'Activate')}</button>
+                <button onClick={() => toggleServiceStatus(s)} disabled={!!busyId} className="btn-ghost disabled:opacity-60 flex-1 !justify-center !py-1.5 !text-[11px]">{translatePortalText(s.status === 'active' ? 'Pause' : 'Activate')}</button>
               </div>
             </motion.div>
           ))}
@@ -1246,14 +1664,20 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                   className="grid grid-cols-[2fr_1fr_0.9fr_0.9fr_0.7fr_170px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-violet-50 text-lg">🔧</span>
-                    <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{s.name}</p><p className="truncate text-[11px] text-slate-400">{providerName(s.provider)}</p></div>
+                    <div className="min-w-0">
+                      <p className="truncate text-[13px] font-extrabold text-deep-900">{s.name}</p>
+                      <p className="truncate text-[11px] text-slate-400">{providerName(s.provider)} · {translatePortalText(s.kind === 'add_on' ? 'Add-on' : 'Package')}</p>
+                    </div>
                   </div>
-                  <div className="text-xs font-semibold text-slate-600 truncate">{translatePortalText(s.categoryLabel || s.category)}</div>
+                  <div className="min-w-0 space-y-1">
+                    {s.serviceCategory && <MaintCategoryBadge category={maintCategoryOf(s.serviceCategory, maintCategories.all)} />}
+                    {s.category && <div className="text-xs font-semibold text-slate-600 truncate">{translatePortalText(s.categoryLabel || s.category)}</div>}
+                  </div>
                   <div className={`text-[13px] font-extrabold whitespace-nowrap ${s.priceFrom ? 'text-deep-900' : 'text-slate-400'}`}>{servicePriceLabel(s)}</div>
                   <div className="text-xs text-slate-500 whitespace-nowrap">{s.turnaroundLabel || '—'}</div>
                   <div className="whitespace-nowrap"><ABadge dot={s.status === 'active'}>{translatePortalText(s.status === 'active' ? 'Active' : 'Paused')}</ABadge></div>
                   <div className="flex justify-end gap-1.5 whitespace-nowrap">
-                    <button onClick={() => toggleServiceStatus(s)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px]">{translatePortalText(s.status === 'active' ? 'Pause' : 'Activate')}</button>
+                    <button onClick={() => toggleServiceStatus(s)} disabled={!!busyId} className="btn-ghost disabled:opacity-60 !py-1.5 !px-2.5 !text-[11px]">{translatePortalText(s.status === 'active' ? 'Pause' : 'Activate')}</button>
                   </div>
                 </motion.div>
               ))}
@@ -1261,6 +1685,7 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
           </div>
         </div>
       )}
+      {!loadError && <LoadMore shown={items.length} total={total} busy={moreLoading} noun="listings" onMore={() => { setMoreLoading(true); load(page + 1) }} />}
     </PageWrap>
   )
 }
@@ -1275,21 +1700,45 @@ export function ProviderBookings({ cfg }: { cfg: DomainCfg }) {
   const [sel, setSel] = useState<ApiAdminPayment | null>(null)
   const statuses: ('All' | ApiAdminPayment['status'])[] = ['All', 'paid', 'pending', 'failed', 'refunded', 'partially_refunded']
 
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // Pages of 100 (the API's cap). Only the first was read, so the table, and
+  // the CSV built from it, silently stopped at the 100 newest payments.
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [moreLoading, setMoreLoading] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+  const loadSeq = useRef(0)
+  const query = (p: number) => ({ type: BOOKING_TYPE_FOR_KIND[cfg.kind], role: ROLE_FOR_KIND[cfg.kind], limit: 100, page: p, ...(status === 'All' ? {} : { status }) })
+
   useEffect(() => {
-    setLoading(true)
+    // Latest request only: flicking between status chips could otherwise land
+    // an older chip's rows under the newer chip.
+    const seq = ++loadSeq.current
+    setLoading(true); setLoadError(null); setPage(1)
     // `role` as well as `type`: the same scope as this vertical's revenue pages.
-    adminPortalApi.payments({ type: BOOKING_TYPE_FOR_KIND[cfg.kind], role: ROLE_FOR_KIND[cfg.kind], limit: 100, ...(status === 'All' ? {} : { status }) })
+    adminPortalApi.payments(query(1))
       // The header is what was collected (`earned`) — `totals` follows the
       // status chip, which under "All" added pending and failed charges into a
       // "gross value" that never arrived.
-      .then(res => { setItems(res.data.items); setTotals(res.data.earned ?? res.data.totals) })
-      .catch(() => toast(translatePortalText(`Failed to load ${cfg.name} bookings`), 'warn'))
-      .finally(() => setLoading(false))
-  }, [cfg.kind, status])
+      .then(res => { if (seq !== loadSeq.current) return; setItems(res.data.items); setTotal(res.data.pagination?.total ?? res.data.items.length); setTotals(res.data.earned ?? res.data.totals) })
+      // Cleared, not left showing the previous chip's rows and totals.
+      .catch((e) => { if (seq !== loadSeq.current) return; setItems([]); setTotal(0); setLoadError(translatePortalText(e instanceof Error ? e.message : `Failed to load ${cfg.name} bookings`)) })
+      .finally(() => { if (seq === loadSeq.current) setLoading(false) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg.kind, status, reloadKey])
+
+  const loadMore = () => {
+    const seq = loadSeq.current
+    setMoreLoading(true)
+    adminPortalApi.payments(query(page + 1))
+      .then(res => { if (seq !== loadSeq.current) return; setItems(prev => [...prev, ...res.data.items]); setPage(page + 1) })
+      .catch(() => toast(translatePortalText('Could not load more bookings'), 'warn'))
+      .finally(() => setMoreLoading(false))
+  }
 
   return (
     <PageWrap>
-      <AdminHeader title={translatePortalText(cfg.bookingsLabel)} sub={`Every ${cfg.name.toLowerCase()} payment — sourced live from the Payment ledger`} icon={cfg.icon}
+      <AdminHeader title={translatePortalText(cfg.bookingsLabel)} sub={translatePortalTemplate('Every {{vertical}} payment — sourced live from the Payment ledger', { vertical: verticalWord(cfg) })} icon={cfg.icon}
         actions={
           /* Was a bare `toast('Booking report exported')` — no file was ever
              written. Exports the payments actually loaded, honouring the
@@ -1314,7 +1763,10 @@ export function ProviderBookings({ cfg }: { cfg: DomainCfg }) {
                   p.transactionId,
                 ]),
               ])
-              toast(translatePortalText(`Exported ${items.length} booking${items.length === 1 ? '' : 's'}`))
+              // Says when it is a part: the export holds the rows loaded so far.
+              toast(total > items.length
+                ? translatePortalTemplate('Exported the {{count}} bookings loaded of {{total}} — use Load more for the rest', { count: formatPortalNumber(items.length), total: formatPortalNumber(total) })
+                : translatePortalText(`Exported ${items.length} booking${items.length === 1 ? '' : 's'}`))
             }}
           >
             {translatePortalText("Export report")}
@@ -1326,10 +1778,11 @@ export function ProviderBookings({ cfg }: { cfg: DomainCfg }) {
         {([['Paid bookings', totals.count, undefined], ['Collected (after refunds)', totals.gross, BASE_CURRENCY], ['Platform earnings', totals.commission, BASE_CURRENCY]] as [string, number, string | undefined][]).map(([l, v, cur], i) => (
           <motion.div key={l} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }} className="card p-4">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText(l)}</p>
-            <p className="mt-1 font-display text-2xl font-extrabold text-deep-900"><Counter value={v} currency={cur} /></p>
+            <p className="mt-1 font-display text-2xl font-extrabold text-deep-900">{loadError ? '—' : <Counter value={v} currency={cur} />}</p>
           </motion.div>
         ))}
       </div>
+      {loadError && <LoadError message={loadError} onRetry={() => setReloadKey(k => k + 1)} />}
 
       <div className="mb-4 flex flex-wrap gap-1.5">
         {statuses.map(s => (
@@ -1341,7 +1794,7 @@ export function ProviderBookings({ cfg }: { cfg: DomainCfg }) {
 
       {loading ? (
         <TableSkeleton rows={6} cols={4} />
-      ) : (
+      ) : loadError ? null : (<>
         <div className="card overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
             <div className="min-w-[1000px]">
@@ -1375,11 +1828,14 @@ export function ProviderBookings({ cfg }: { cfg: DomainCfg }) {
                   </motion.div>
                 )
               })}
-              {items.length === 0 && <div className="py-14 text-center text-sm text-slate-400">{translatePortalText('No')} {translatePortalText(cfg.name.toLowerCase())} {translatePortalText('bookings')}{status !== 'All' ? ` ${translatePortalText('in')} "${translatePortalText(PAYMENT_STATUS_META[status as ApiAdminPayment['status']].label)}"` : ''}.</div>}
+              {items.length === 0 && <div className="py-14 text-center text-sm text-slate-400">{status !== 'All'
+                ? translatePortalTemplate('No {{vertical}} bookings in “{{status}}”.', { vertical: verticalWord(cfg), status: translatePortalText(PAYMENT_STATUS_META[status as ApiAdminPayment['status']].label) })
+                : translatePortalTemplate('No {{vertical}} bookings.', { vertical: verticalWord(cfg) })}</div>}
             </div>
           </div>
         </div>
-      )}
+        <LoadMore shown={items.length} total={total} busy={moreLoading} noun="bookings" onMore={loadMore} />
+      </>)}
 
       <Modal open={!!sel} onClose={() => setSel(null)} title={sel ? `📋 ${sel.booking?.title || sel.booking?.code || translatePortalText('Payment')}` : ''}>
         {sel && (
@@ -1414,7 +1870,7 @@ export function ProviderBookings({ cfg }: { cfg: DomainCfg }) {
               )}
               <div className="rounded-xl border border-slate-100 p-3">
                 <p className="text-[10px] font-bold uppercase text-slate-400">{translatePortalText("Gateway reference")}</p>
-                <p className="mt-1 break-all font-mono text-[11px] text-slate-600">{sel.transactionId}</p>
+                <p className="mt-1 break-all font-mono text-[11px] text-slate-600" dir="ltr">{sel.transactionId}</p>
               </div>
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
@@ -1434,6 +1890,10 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
   const [byProvider, setByProvider] = useState<ApiCommissionRevenueRow[]>([])
   const [totals, setTotals] = useState<ApiRevenueTotals>({ gross: 0, commission: 0, providerNet: 0, count: 0 })
   const [loading, setLoading] = useState(true)
+  // A failed load read "SAR 0 total revenue" under a toast that soon faded —
+  // a vertical that had sold nothing, as far as the page could tell anyone.
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     /*
@@ -1447,6 +1907,7 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
     */
     let alive = true
     setLoading(true)
+    setLoadError(null)
     // The vertical's revenue from the endpoint Commission Revenue uses, scoped by
     // role on the server. This read the platform-wide top 20 and filtered it
     // here, so a provider outside the platform's top 20 vanished from their own
@@ -1473,30 +1934,39 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
         setByProvider(revRes.data.providers)
         setTotals(revRes.data.totals)
       })
-      .catch(() => { if (alive) toast(translatePortalText(`Failed to load ${cfg.name} analytics`), 'warn') })
+      .catch((e) => {
+        if (!alive) return
+        setProviders([]); setTrend([]); setByProvider([]); setTotals({ gross: 0, commission: 0, providerNet: 0, count: 0 })
+        setLoadError(e instanceof Error ? translatePortalText(e.message) : translatePortalTemplate('Failed to load {{vertical}} analytics', { vertical: verticalWord(cfg) }))
+      })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [cfg.kind])
+  }, [cfg.kind, reloadKey])
 
   const revenue = totals.gross
   const bookings = totals.count
   // The same buckets as the directory, which lists "Awaiting payment" apart
-  // from "Pending" — this folded the two together.
+  // from "Pending" — this folded the two together. Rejected and unfinished
+  // applications fell into "Pending" too, swelling the review backlog the donut
+  // reported with accounts nobody needed to review.
   const statusOf = (p: AdminProvider) =>
-    !(p as any).isActive ? 'Blocked'
+    p.deletedAt ? 'Deleted by user'
+      : !(p as any).isActive ? 'Blocked'
       : p.onboarding?.status === 'suspended' ? 'Suspended'
       : p.onboarding?.status === 'approved' ? 'Live'
       : p.onboarding?.status === 'pending_subscription_payment' ? 'Awaiting payment'
+      : p.onboarding?.status === 'rejected' ? 'Rejected'
+      : !p.onboarding?.status || p.onboarding.status === 'incomplete' || (p.onboarding.status as string) === 'draft' ? 'Incomplete'
       : 'Pending'
-  const statusPie = ['Live', 'Awaiting payment', 'Pending', 'Suspended', 'Blocked'].map(st => ({ name: st, value: providers.filter(p => statusOf(p) === st).length })).filter(d => d.value > 0)
-  const pieColors: Record<string, string> = { Live: '#10b981', 'Awaiting payment': '#06b6d4', Pending: '#f59e0b', Suspended: '#f43f5e', Blocked: '#94a3b8' }
+  const statusPie = ['Live', 'Awaiting payment', 'Pending', 'Incomplete', 'Rejected', 'Suspended', 'Blocked', 'Deleted by user'].map(st => ({ name: st, value: providers.filter(p => statusOf(p) === st).length })).filter(d => d.value > 0)
+  const pieColors: Record<string, string> = { Live: '#10b981', 'Awaiting payment': '#06b6d4', Pending: '#f59e0b', Incomplete: '#cbd5e1', Rejected: '#fb7185', Suspended: '#f43f5e', Blocked: '#94a3b8', 'Deleted by user': '#475569' }
   const leaders = [...byProvider].filter(p => p.gross > 0).sort((a, b) => b.gross - a.gross)
   const maxRev = Math.max(1, ...leaders.map(l => l.gross))
   const liveCount = providers.filter(p => statusOf(p) === 'Live').length
 
   return (
     <PageWrap>
-      <AdminHeader title={`${translatePortalText(cfg.provPlural)} — ${translatePortalText("Performance")}`} sub={`Revenue, bookings & health across all ${cfg.name.toLowerCase()} providers — sourced live from Payments`} icon={cfg.icon}
+      <AdminHeader title={`${translatePortalText(cfg.provPlural)} — ${translatePortalText("Performance")}`} sub={translatePortalTemplate('Revenue, bookings & health across all {{vertical}} providers — sourced live from Payments', { vertical: verticalWord(cfg) })} icon={cfg.icon}
         actions={
           /* Claimed an XLSX export and wrote no file. A real CSV of the
              providers this page is ranking. */
@@ -1510,7 +1980,7 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
               downloadCsv(`${cfg.slug}-provider-performance-${new Date().toISOString().slice(0, 10)}.csv`, [
                 ['Provider', 'Owner', 'Status', `Collected (${BASE_CURRENCY})`, `Commission (${BASE_CURRENCY})`, 'Bookings', 'Rating', 'Reviews'],
                 ...providers.map((pr) => [
-                  pr.business?.businessName || pr.name || '—',
+                  businessNameOf(pr.business) || pr.name || '—',
                   pr.name,
                   statusOf(pr),
                   pr.stats?.gross ?? 0,
@@ -1527,13 +1997,15 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
           </button>
         } />
 
+      {loadError && <LoadError message={loadError} onRetry={() => setReloadKey(k => k + 1)} />}
+
       <motion.div initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} className="relative mb-5 overflow-hidden rounded-3xl text-white shadow-lift">
         <Img src={cfg.hero} className="absolute inset-0 h-full w-full opacity-30" />
         <div className="absolute inset-0 bg-gradient-to-r from-[#041410]/90 via-[#062b22]/55 to-transparent" />
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-6 p-6 md:p-8">
           <div>
             <p className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.22em] text-emerald-300"><Gauge size={14} /> {cfg.provPlural}</p>
-            <h2 className="mt-2 font-display text-2xl font-extrabold md:text-3xl">{money(revenue)} {translatePortalText("total revenue")}</h2>
+            <h2 className="mt-2 font-display text-2xl font-extrabold md:text-3xl">{loading || loadError ? '—' : money(revenue)} {translatePortalText("total revenue")}</h2>
             <p className="mt-1 text-sm text-white/70">{formatPortalNumber(providers.length)} {translatePortalText(" providers · ")}{formatPortalNumber(bookings)} {translatePortalText('bookings')}</p>
           </div>
           <div className="flex gap-3">
@@ -1547,7 +2019,7 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
       </motion.div>
 
       <div className="grid gap-5 lg:grid-cols-3">
-        <Section title={translatePortalText("Revenue trend")} sub={`${cfg.name} vertical — gross vs commission, trailing 12 months`} className="lg:col-span-2">
+        <Section title={translatePortalText("Revenue trend")} sub={translatePortalTemplate('{{vertical}} vertical — gross vs commission, trailing 12 months', { vertical: verticalWord(cfg) })} className="lg:col-span-2">
           <ResponsiveContainer width="100%" height={260}>
             <AreaChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <defs>
@@ -1583,7 +2055,7 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
             {statusPie.map(d => (
               <div key={d.name} className="flex items-center gap-2 text-xs"><span className="h-2.5 w-2.5 rounded-full" style={{ background: pieColors[d.name] }} /><span className="flex-1 font-semibold text-deep-800">{translatePortalText(d.name)}</span><b className="text-slate-500">{formatPortalNumber(d.value)}</b></div>
             ))}
-            {statusPie.length === 0 && !loading && <div className="py-4 text-center text-xs text-slate-400">{translatePortalText("No providers yet.")}</div>}
+            {statusPie.length === 0 && !loading && !loadError && <div className="py-4 text-center text-xs text-slate-400">{translatePortalText("No providers yet.")}</div>}
           </div>
         </Section>
       </div>
@@ -1593,7 +2065,7 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
           {/* No opacity entrance: it rendered the leaderboard near-invisible for
               as long as the fade ran, which read as an empty section. */}
           {leaders.map((p, i) => {
-            const name = p.businessName || p.name || 'Unknown provider'
+            const name = p.businessName || p.name || translatePortalText('Unknown provider')
             return (
               <div key={p._id} className="flex items-center gap-3">
                 <span className="grid h-7 w-7 place-items-center rounded-lg bg-sand font-display text-xs font-extrabold text-slate-400">{formatPortalNumber(i + 1)}</span>
@@ -1607,7 +2079,7 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
               </div>
             )
           })}
-          {leaders.length === 0 && !loading && <div className="py-4 text-center text-xs text-slate-400">{translatePortalText("No revenue recorded yet for this vertical.")}</div>}
+          {leaders.length === 0 && !loading && !loadError && <div className="py-4 text-center text-xs text-slate-400">{translatePortalText("No revenue recorded yet for this vertical.")}</div>}
         </div>
       </Section>
     </PageWrap>
@@ -1618,26 +2090,45 @@ export function ProviderAnalytics({ cfg }: { cfg: DomainCfg }) {
 export function ProviderReviews({ cfg }: { cfg: DomainCfg }) {
   const [reviews, setReviews] = useState<ApiReview[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // The rating cards and the export are worked out from the reviews loaded, so
+  // past the first 100 the page has to say it is reading a part, and offer more.
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [moreLoading, setMoreLoading] = useState(false)
+  const loadSeq = useRef(0)
   const targetTypes = REVIEW_TARGET_TYPES_FOR_KIND[cfg.kind]
+  const staffModel = REVIEW_STAFF_MODEL_FOR_KIND[cfg.kind]
+  const query = (p: number) => ({ targetType: targetTypes, limit: 100, page: p, ...(staffModel ? { staffModel } : {}) })
 
   const load = () => {
     if (!targetTypes) { setReviews([]); setLoading(false); return }
-    setLoading(true)
+    const seq = ++loadSeq.current
+    setLoading(true); setLoadError(null); setPage(1)
     // 100 is the API's cap; `200` was quietly clamped to it.
-    const staffModel = REVIEW_STAFF_MODEL_FOR_KIND[cfg.kind]
-    adminPortalApi.reviews({ targetType: targetTypes, limit: 100, ...(staffModel ? { staffModel } : {}) })
-      .then(res => setReviews(res.data.items))
-      .catch(() => toast(translatePortalText(`Could not load ${cfg.name.toLowerCase()} reviews`), 'warn'))
-      .finally(() => setLoading(false))
+    adminPortalApi.reviews(query(1))
+      .then(res => { if (seq !== loadSeq.current) return; setReviews(res.data.items); setTotal(res.data.pagination?.total ?? res.data.items.length) })
+      // An error, not "no reviews match this filter".
+      .catch((e) => { if (seq !== loadSeq.current) return; setReviews([]); setTotal(0); setLoadError(translatePortalText(e instanceof Error ? e.message : `Could not load ${cfg.name.toLowerCase()} reviews`)) })
+      .finally(() => { if (seq === loadSeq.current) setLoading(false) })
   }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [cfg.kind])
+  const loadMore = () => {
+    const seq = loadSeq.current
+    setMoreLoading(true)
+    adminPortalApi.reviews(query(page + 1))
+      .then(res => { if (seq !== loadSeq.current) return; setReviews(prev => [...prev, ...res.data.items]); setPage(page + 1) })
+      .catch(() => toast(translatePortalText('Could not load more reviews'), 'warn'))
+      .finally(() => setMoreLoading(false))
+  }
 
   // Every moderation action, take-down and restore included — see `useReviewModeration`.
   const moderation = useReviewModeration(setReviews)
 
   return (
     <PageWrap>
-      <AdminHeader title={`${translatePortalText(cfg.name)} ${translatePortalText("Reviews")}`} sub={`Ratings & moderation for ${cfg.name.toLowerCase()} providers`} icon={cfg.icon}
+      <AdminHeader title={`${translatePortalText(cfg.name)} ${translatePortalText("Reviews")}`} sub={translatePortalTemplate('Ratings & moderation for {{vertical}} providers', { vertical: verticalWord(cfg) })} icon={cfg.icon}
         actions={
           /* Exported nothing. Writes the rating distribution its name promises. */
           <button
@@ -1664,11 +2155,16 @@ export function ProviderReviews({ cfg }: { cfg: DomainCfg }) {
             {translatePortalText("Rating analytics")}
           </button>
         } />
+      {loadError && <LoadError message={loadError} onRetry={load} />}
       {loading ? (
         <CardGridSkeleton count={6} cols="sm:grid-cols-2" />
-      ) : (<>
+      ) : loadError ? null : (<>
+        {total > reviews.length && (
+          <p className="mb-3 text-[11px] font-semibold text-amber-700">{translatePortalTemplate('Figures below cover the {{shown}} most-reported reviews loaded, of {{total}}.', { shown: formatPortalNumber(reviews.length), total: formatPortalNumber(total) })}</p>
+        )}
         <ReviewStatCards reviews={reviews} />
-        <ReviewsBoard reviews={reviews} emptyLabel={targetTypes ? translatePortalText(`No ${cfg.name.toLowerCase()} reviews match this filter.`) : `${translatePortalText(cfg.name)} ${translatePortalText('providers are not a reviewable listing type yet.')}`} {...moderation.boardProps} />
+        <ReviewsBoard reviews={reviews} emptyLabel={targetTypes ? translatePortalTemplate('No {{vertical}} reviews match this filter.', { vertical: verticalWord(cfg) }) : `${translatePortalText(cfg.name)} ${translatePortalText('providers are not a reviewable listing type yet.')}`} {...moderation.boardProps} />
+        <LoadMore shown={reviews.length} total={total} busy={moreLoading} noun="reviews" onMore={loadMore} />
       </>)}
       {moderation.modals}
     </PageWrap>
@@ -1699,7 +2195,14 @@ function AiDocumentReviewModal({ docId, onClose, onReviewed }: { docId: string; 
     return () => { alive = false }
   }, [docId])
 
-  const handleApprove = () => aiDocumentApi.review(docId, 'approved').then(() => { toast(translatePortalText('Document approved')); onReviewed(); onClose() }).catch(e => toast(translatePortalText((e as any).message), 'warn'))
+  // Once: a second click while the first was in flight sent a second review,
+  // which the server refuses as already decided — an error toast after success.
+  const [approving, setApproving] = useState(false)
+  const handleApprove = () => {
+    if (approving) return
+    setApproving(true)
+    aiDocumentApi.review(docId, 'approved').then(() => { toast(translatePortalText('Document approved')); onReviewed(); onClose() }).catch(e => toast(translatePortalText((e as any).message), 'warn')).finally(() => setApproving(false))
+  }
   const handleReject = () =>
     confirmAndRun({
       title: 'Reject this document?',
@@ -1726,7 +2229,7 @@ function AiDocumentReviewModal({ docId, onClose, onReviewed }: { docId: string; 
   const isImage = doc.fileUrl.match(/\.(jpeg|jpg|gif|png|webp)$/i) !== null
 
   return (
-    <Modal open={true} onClose={onClose} title={translatePortalText(`Verification: ${doc.docType.replace(/_/g, ' ')}`)} wide>
+    <Modal open={true} onClose={onClose} title={translatePortalTemplate('Verification: {{type}}', { type: translatePortalText(doc.docType.replace(/_/g, ' ')) })} wide>
       <div className="grid gap-6 md:grid-cols-2">
         <div className="space-y-4">
            <div className="rounded-2xl bg-sand p-2 h-[450px] flex flex-col items-center justify-center border border-slate-100 overflow-hidden relative">
@@ -1747,7 +2250,7 @@ function AiDocumentReviewModal({ docId, onClose, onReviewed }: { docId: string; 
              <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
                <p className="mb-2 text-xs font-bold uppercase text-rose-600">{translatePortalText("Missing Required Fields")}</p>
                <ul className="list-disc ps-4 text-sm text-rose-700">
-                 {doc.missingFields.map(f => <li key={f.key}>{f.label}</li>)}
+                 {doc.missingFields.map(f => <li key={f.key}>{translatePortalText(f.label)}</li>)}
                </ul>
              </div>
            )}
@@ -1766,7 +2269,7 @@ function AiDocumentReviewModal({ docId, onClose, onReviewed }: { docId: string; 
              <div className="space-y-2 text-sm">
                {doc.fields?.map(f => (
                  <div key={f.key} className="flex justify-between items-start border-b border-slate-50 pb-1.5">
-                   <span className="text-slate-500 pe-2">{f.label}</span>
+                   <span className="text-slate-500 pe-2">{translatePortalText(f.label)}</span>
                    <span className="font-bold text-deep-900 flex items-center gap-2 text-right">
                      {f.value}
                      <span className={`text-[9px] px-1.5 py-0.5 rounded-full whitespace-nowrap ${f.confidence > 0.8 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{formatPortalPercent(f.confidence * 100)}</span>
@@ -1779,7 +2282,7 @@ function AiDocumentReviewModal({ docId, onClose, onReviewed }: { docId: string; 
 
            {doc.status !== 'approved' && doc.status !== 'rejected' && (
              <div className="flex gap-3 pt-4 border-t border-slate-100 sticky bottom-0 bg-white pb-2">
-               <button className="btn-admin flex-1" onClick={handleApprove}><Check size={14} className="me-1"/> {translatePortalText("Approve Document")}</button>
+               <button className="btn-admin flex-1 disabled:opacity-60" disabled={approving} onClick={handleApprove}><Check size={14} className="me-1"/> {translatePortalText(approving ? 'Approving...' : 'Approve Document')}</button>
                <button className="btn-ghost flex-1 !text-rose-500" onClick={handleReject}><X size={14} className="me-1"/> {translatePortalText(" Reject")}</button>
              </div>
            )}
@@ -1806,9 +2309,15 @@ export function ProviderKyc({ cfg }: { cfg: DomainCfg }) {
    */
   const [status, setStatus] = useState('')
   const [expiringOnly, setExpiringOnly] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [total, setTotal] = useState(0)
+  const loadSeq = useRef(0)
 
   const load = () => {
-    setLoading(true)
+    // Latest request only — the filter chips refetch, and an older chip's
+    // answer must not land under a newer chip.
+    const seq = ++loadSeq.current
+    setLoading(true); setLoadError(null)
     // This vertical's documents only (`providerType`) — the queue was one mixed
     // list across every vertical and customers. And 100, the API's cap: `200`
     // failed validation outright, so this page only ever showed its error toast
@@ -1819,9 +2328,10 @@ export function ProviderKyc({ cfg }: { cfg: DomainCfg }) {
       ...(status ? { status } : {}),
       ...(expiringOnly ? { expiring: 'true' as const } : {}),
     })
-      .then(res => setDocs(res.data.items))
-      .catch(() => toast(translatePortalText('Could not load AI KYC documents'), 'warn'))
-      .finally(() => setLoading(false))
+      .then(res => { if (seq !== loadSeq.current) return; setDocs(res.data.items); setTotal(res.data.pagination?.total ?? res.data.items.length) })
+      // Said as an error — an empty board read as "nobody is waiting".
+      .catch((e) => { if (seq !== loadSeq.current) return; setDocs([]); setTotal(0); setLoadError(translatePortalText(e instanceof Error ? e.message : 'Could not load AI KYC documents')) })
+      .finally(() => { if (seq === loadSeq.current) setLoading(false) })
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [cfg.kind, status, expiringOnly])
@@ -1829,7 +2339,51 @@ export function ProviderKyc({ cfg }: { cfg: DomainCfg }) {
   // The board's own shape — see `aiDocToKycItem`.
   const items = docs.map(aiDocToKycItem)
 
-  const approve = (id: string) => aiDocumentApi.review(id, 'approved').then(() => { toast(translatePortalText('Document approved')); load() }).catch(() => toast(translatePortalText('Could not approve document'), 'warn'))
+  /*
+    Approve from the board, once — and not blind.
+
+    It was a single click with no busy state, so a double click sent two
+    reviews, and a document the AI had flagged critical was approved as quietly
+    as a clean one. A flagged document now asks first and names the findings.
+  */
+  const [approvingId, setApprovingId] = useState<string | null>(null)
+  const approve = async (id: string) => {
+    if (approvingId) return
+    const doc = docs.find(d => (d._id || d.id) === id)
+    const flags = (doc?.validation ?? []).filter(v => v.severity === 'critical' || v.severity === 'warning')
+    const missing = (doc?.missingFields ?? []).filter(f => f.required)
+    if (flags.length || missing.length) {
+      const parts = [
+        ...flags.slice(0, 3).map(f => f.message),
+        ...(missing.length ? [translatePortalTemplate('missing: {{fields}}', { fields: missing.map(f => translatePortalText(f.label)).join(isPortalArabic() ? '، ' : ', ') })] : []),
+      ]
+      await confirmAndRun({
+        title: 'Approve a flagged document?',
+        body: translatePortalTemplate('The AI reading raised: {{issues}}{{more}}. Open it to check before approving.', {
+          issues: parts.join('; '),
+          more: flags.length > 3 ? translatePortalTemplate(' (and {{count}} more)', { count: formatPortalNumber(flags.length - 3) }) : '',
+        }),
+        confirmLabel: 'Approve anyway',
+        busyLabel: 'Approving...',
+        danger: true,
+        run: () => aiDocumentApi.review(id, 'approved'),
+        success: 'Document approved',
+        error: 'Could not approve document',
+      })
+      load()
+      return
+    }
+    setApprovingId(id)
+    try {
+      await aiDocumentApi.review(id, 'approved')
+      toast(translatePortalText('Document approved'))
+    } catch (e) {
+      toast(translatePortalText(e instanceof Error && e.message ? e.message : 'Could not approve document'), 'warn')
+    } finally {
+      setApprovingId(null)
+      load()
+    }
+  }
   const reject = (id: string) =>
     confirmAndRun({
       title: 'Reject this document?',
@@ -1848,7 +2402,7 @@ export function ProviderKyc({ cfg }: { cfg: DomainCfg }) {
 
   return (
     <PageWrap>
-      <AdminHeader title={`${translatePortalText(cfg.name)} ${translatePortalText("AI KYC & Verification")}`} sub={`AI-powered document review for ${cfg.name.toLowerCase()} providers`} icon={cfg.icon}
+      <AdminHeader title={`${translatePortalText(cfg.name)} ${translatePortalText("AI KYC & Verification")}`} sub={translatePortalTemplate('AI-powered document review for {{vertical}} providers', { vertical: verticalWord(cfg) })} icon={cfg.icon}
         actions={
           /*
             Was `toast('Expiry alert digest sent')` — no digest endpoint exists
@@ -1889,11 +2443,15 @@ export function ProviderKyc({ cfg }: { cfg: DomainCfg }) {
           </button>
         ))}
       </div>
+      {loadError && <LoadError message={loadError} onRetry={load} />}
       {loading ? (
         <CardGridSkeleton count={6} cols="sm:grid-cols-2" />
-      ) : (<>
+      ) : loadError ? null : (<>
+        {total > items.length && (
+          <p className="mb-3 text-[11px] font-semibold text-amber-700">{translatePortalTemplate('Showing the newest {{shown}} of {{total}} documents — narrow with the filters above to reach the rest.', { shown: formatPortalNumber(items.length), total: formatPortalNumber(total) })}</p>
+        )}
         <KycStatCards items={items} />
-        <KycBoard items={items} emptyLabel={translatePortalText(`No ${cfg.name.toLowerCase()} providers in the verification queue.`)} onView={(id) => setReviewId(id)} onApprove={approve} onReject={reject} />
+        <KycBoard items={items} emptyLabel={translatePortalTemplate('No {{vertical}} providers in the verification queue.', { vertical: verticalWord(cfg) })} onView={(id) => setReviewId(id)} onApprove={approve} onReject={reject} />
       </>)}
       {reviewId && <AiDocumentReviewModal docId={reviewId} onClose={() => setReviewId(null)} onReviewed={load} />}
     </PageWrap>
@@ -1918,7 +2476,7 @@ export function ProviderCommissionRevenue({ cfg }: { cfg: DomainCfg }) {
       setTotals(res.data.totals || { gross: 0, commission: 0, providerNet: 0, count: 0 })
       setProviders(res.data.providers || [])
     } catch (e) {
-      setError(e instanceof Error ? translatePortalText(e.message) : translatePortalText(`Failed to load ${cfg.name.toLowerCase()} commission revenue`))
+      setError(e instanceof Error ? translatePortalText(e.message) : translatePortalTemplate('Failed to load {{vertical}} commission revenue', { vertical: verticalWord(cfg) }))
     } finally {
       setLoading(false)
     }
@@ -1928,7 +2486,7 @@ export function ProviderCommissionRevenue({ cfg }: { cfg: DomainCfg }) {
 
   const items = providers.map((p) => ({
     id: p._id,
-    name: p.businessName || p.name || 'Unknown provider',
+    name: p.businessName || p.name || translatePortalText('Unknown provider'),
     model: planModelLabel(p),
     // A provider who has since moved plans still has charges taken under the
     // old one — which is how "Subscription" sat beside real commission.
@@ -1953,7 +2511,7 @@ export function ProviderCommissionRevenue({ cfg }: { cfg: DomainCfg }) {
     <PageWrap>
       <AdminHeader
         title={`${translatePortalText(cfg.provPlural)} — ${translatePortalText("Commission Revenue")}`}
-        sub={`Track total platform commission earned per transaction from ${cfg.name.toLowerCase()} providers`}
+        sub={translatePortalTemplate('Track total platform commission earned per transaction from {{vertical}} providers', { vertical: verticalWord(cfg) })}
         icon={<Landmark className="text-emerald-500" />}
         actions={
           <button
@@ -1980,21 +2538,21 @@ export function ProviderCommissionRevenue({ cfg }: { cfg: DomainCfg }) {
       <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4">
         <div className="card p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Total Commission Earned")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600"><Counter value={totals.commission} currency={BASE_CURRENCY} /></p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600">{error ? '—' : <Counter value={totals.commission} currency={BASE_CURRENCY} />}</p>
         </div>
         <div className="card p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Gross Transaction Volume")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-deep-900"><Counter value={totals.gross} currency={BASE_CURRENCY} /></p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-deep-900">{error ? '—' : <Counter value={totals.gross} currency={BASE_CURRENCY} />}</p>
         </div>
         <div className="card p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Effective Avg. Rate")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-teal-600">{avgRate}</p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-teal-600">{error ? '—' : avgRate}</p>
         </div>
         <div className="card p-4">
           {/* Providers who actually paid commission — this counted every row,
               subscription providers with none included. */}
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Providers paying commission")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-deep-900">{formatPortalNumber(items.filter(it => it.comm > 0).length)}</p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-deep-900">{error ? '—' : formatPortalNumber(items.filter(it => it.comm > 0).length)}</p>
         </div>
       </div>
 
@@ -2009,15 +2567,17 @@ export function ProviderCommissionRevenue({ cfg }: { cfg: DomainCfg }) {
                 : 'bg-white text-slate-500 hover:text-deep-900'
             }`}
           >
-            {f}
+            {f === 'All' ? translatePortalText('All') : f}
           </button>
         ))}
       </div>
 
-      {error && <div className="card mb-4 !border-rose-200 !bg-rose-50 text-sm text-rose-600">{translatePortalText("Couldn't load: ")}{error}</div>}
+      {/* With a retry, and the table held back: it rendered beneath the error
+          as "No … providers earned …", an empty result rather than a failed one. */}
+      {error && <LoadError message={`${translatePortalText("Couldn't load: ")}${error}`} onRetry={load} />}
       {loading && <TableSkeleton rows={6} cols={4} />}
 
-      {!loading && (
+      {!loading && !error && (
         <div className="card overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
             <div className="min-w-[960px]">
@@ -2044,7 +2604,7 @@ export function ProviderCommissionRevenue({ cfg }: { cfg: DomainCfg }) {
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-[13px] font-extrabold text-deep-900">{it.name}</p>
-                      <p className="truncate text-[11px] text-slate-400">{translatePortalText(`${cfg.name} Provider`)}</p>
+                      <p className="truncate text-[11px] text-slate-400">{translatePortalText(cfg.provPlural.replace(/s$/, ''))}</p>
                     </div>
                   </div>
 
@@ -2077,7 +2637,7 @@ export function ProviderCommissionRevenue({ cfg }: { cfg: DomainCfg }) {
                   </div>
                 </motion.div>
               ))}
-              {filteredItems.length === 0 && <div className="py-14 text-center text-sm text-slate-400">{translatePortalText("No ")}{cfg.name.toLowerCase()} {translatePortalText(" providers earned commission revenue in this filter.")}</div>}
+              {filteredItems.length === 0 && <div className="py-14 text-center text-sm text-slate-400">{translatePortalTemplate('No {{vertical}} providers earned commission revenue in this filter.', { vertical: verticalWord(cfg) })}</div>}
             </div>
           </div>
         </div>
@@ -2100,7 +2660,7 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
       const res = await adminPortalApi.packageRevenue({ role: `${cfg.slug}_provider` })
       setData(res.data)
     } catch (e) {
-      setError(e instanceof Error ? translatePortalText(e.message) : translatePortalText(`Failed to load ${cfg.name.toLowerCase()} package revenue`))
+      setError(e instanceof Error ? translatePortalText(e.message) : translatePortalTemplate('Failed to load {{vertical}} package revenue', { vertical: verticalWord(cfg) }))
     } finally {
       setLoading(false)
     }
@@ -2114,7 +2674,7 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
 
   /** "every month", "every 3 months", "every year". */
   const cycle = (months: number) =>
-    months === 1 ? translatePortalText('Monthly') : months === 12 ? translatePortalText('Yearly') : `${translatePortalText('Every')} ${formatPortalNumber(months)} ${translatePortalText('months')}`
+    months === 1 ? translatePortalText('Monthly') : months === 12 ? translatePortalText('Yearly') : translatePortalTemplate('Every {{count}} months', { count: formatPortalNumber(months) })
   // Package prices are what is charged — SAR, not a display conversion.
   const priceLabel = (price: number, months: number) =>
     `${BASE_CURRENCY} ${formatPortalNumber(price)} / ${months === 1 ? translatePortalText('month') : months === 12 ? translatePortalText('year') : `${formatPortalNumber(months)} ${translatePortalText('months')}`}`
@@ -2135,7 +2695,7 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
 
   const subs = (data?.providers ?? []).map(p => ({
     id: p._id,
-    provider: p.business?.businessName || p.name || 'Unknown provider',
+    provider: businessNameOf(p.business) || p.name || translatePortalText('Unknown provider'),
     // The package they actually chose — every row read "Free Tier" when the
     // server looked for plans in a collection that has none.
     plan: p.plan?.name || translatePortalText('No package chosen'),
@@ -2143,7 +2703,8 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
     billing: p.plan ? cycle(p.plan.months) : '—',
     state: p.state,
     expires: p.expiresAt ? formatPortalDate(new Date(p.expiresAt)) : null,
-    joined: p.createdAt ? formatPortalDate(new Date(p.createdAt), { month: 'short', year: 'numeric' }) : 'Unknown',
+    expiresPast: p.expiresAt ? new Date(p.expiresAt).getTime() < Date.now() : false,
+    joined: p.createdAt ? formatPortalDate(new Date(p.createdAt), { month: 'short', year: 'numeric' }) : translatePortalText('Unknown'),
   }))
 
   const filters = ['All', ...Array.from(new Set(subs.map(s => s.plan)))]
@@ -2154,7 +2715,7 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
     <PageWrap>
       <AdminHeader
         title={`${translatePortalText(cfg.provPlural)} — ${translatePortalText("Package Revenue")}`}
-        sub={`Track recurring subscription package revenue from ${cfg.name.toLowerCase()} providers`}
+        sub={translatePortalTemplate('Track recurring subscription package revenue from {{vertical}} providers', { vertical: verticalWord(cfg) })}
         icon={<Ticket className="text-amber-500" />}
         actions={
           <button
@@ -2182,26 +2743,28 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
       <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4">
         <div className="card p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Monthly Recurring (MRR)")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-amber-500"><Counter value={Math.round(mrr)} prefix="SAR " /></p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-amber-500">{error ? '—' : <Counter value={Math.round(mrr)} currency={BASE_CURRENCY} />}</p>
         </div>
         <div className="card p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("ARR (Projected)")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-deep-900"><Counter value={Math.round(arr)} prefix="SAR " /></p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-deep-900">{error ? '—' : <Counter value={Math.round(arr)} currency={BASE_CURRENCY} />}</p>
         </div>
         <div className="card p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Paid Subscribers")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600">{formatPortalNumber(subscribersCount)}</p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600">{error ? '—' : formatPortalNumber(subscribersCount)}</p>
         </div>
         <div className="card p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Avg. Revenue Per Sub")}</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-teal-600">{avgPerSub}</p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-teal-600">{error ? '—' : avgPerSub}</p>
         </div>
       </div>
 
-      {error && <div className="card mb-4 !border-rose-200 !bg-rose-50 text-sm text-rose-600">{translatePortalText("Couldn't load: ")}{error}</div>}
+      {/* With a retry, and the table held back: it rendered beneath the error
+          as "No … providers earned …", an empty result rather than a failed one. */}
+      {error && <LoadError message={`${translatePortalText("Couldn't load: ")}${error}`} onRetry={load} />}
       {loading && <TableSkeleton rows={6} cols={4} />}
 
-      {!loading && (<>
+      {!loading && !error && (<>
         <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {packages.map((pkg, i) => (
             <motion.div
@@ -2249,7 +2812,7 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
                   : 'bg-white text-slate-500 hover:text-deep-900'
               }`}
             >
-              {f}
+              {f === 'All' ? translatePortalText('All') : f}
             </button>
           ))}
         </div>
@@ -2280,20 +2843,24 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-[13px] font-extrabold text-deep-900">{s.provider}</p>
-                      <p className="truncate text-[11px] text-slate-400">{translatePortalText(`${cfg.name} Provider`)}</p>
+                      <p className="truncate text-[11px] text-slate-400">{translatePortalText(cfg.provPlural.replace(/s$/, ''))}</p>
                     </div>
                   </div>
 
+                  {/* Truncates, for the same reason as the directory's Plan column. */}
                   <div className="whitespace-nowrap">
-                    <span className="chip bg-amber-50 text-amber-800 font-extrabold !text-[11px]">
-                      {s.plan}
+                    <span className="chip min-w-0 max-w-[14rem] bg-amber-50 text-amber-800 font-extrabold !text-[11px]" title={s.plan}>
+                      <span className="truncate">{s.plan}</span>
                     </span>
                   </div>
 
                   <div className="text-xs font-bold text-deep-900 whitespace-nowrap">{s.price}{s.billing !== '—' && <p className="text-[10px] font-semibold text-slate-400">{s.billing}</p>}</div>
                   <div className="whitespace-nowrap">
                     <span className={`chip font-extrabold !text-[11px] ${STATE_LABEL[s.state].cls}`}>{translatePortalText(STATE_LABEL[s.state].label)}</span>
-                    {s.expires && s.state !== 'awaiting_payment' && <p className="mt-0.5 text-[10px] text-slate-400">{translatePortalText(s.state === 'expired' ? 'Expired' : 'Renews')} {s.expires}</p>}
+                    {/* By the date, not the state: a suspended subscriber is
+                        "expired" with a paid-up date still ahead, which read
+                        "Expired 3 Aug 2027". */}
+                    {s.expires && s.state !== 'awaiting_payment' && <p className="mt-0.5 text-[10px] text-slate-400">{translatePortalText(s.expiresPast ? 'Expired' : s.state === 'expired' ? 'Paid until' : 'Renews')} {s.expires}</p>}
                   </div>
                   <div className="text-xs text-slate-500 whitespace-nowrap">{s.joined}</div>
 
@@ -2311,7 +2878,7 @@ export function ProviderPackageRevenue({ cfg }: { cfg: DomainCfg }) {
                   </div>
                 </motion.div>
               ))}
-              {filteredSubs.length === 0 && <div className="py-14 text-center text-sm text-slate-400">{translatePortalText("No ")}{cfg.name.toLowerCase()} {translatePortalText(" providers on a subscription plan.")}</div>}
+              {filteredSubs.length === 0 && <div className="py-14 text-center text-sm text-slate-400">{translatePortalTemplate('No {{vertical}} providers on a subscription plan.', { vertical: verticalWord(cfg) })}</div>}
             </div>
           </div>
         </div>

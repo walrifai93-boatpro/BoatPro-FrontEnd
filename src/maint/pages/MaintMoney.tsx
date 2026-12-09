@@ -412,7 +412,7 @@ function BillingPage() {
               className="btn-maint !py-1.5 !px-3 text-xs"
               onClick={() => setBankModalOpen(true)}
             >
-              <Edit3 size={13} /> {shop?.bank?.iban ? 'Edit Bank Details' : 'Configure Bank Details'}
+              <Edit3 size={13} /> {translatePortalText(shop?.bank?.iban ? 'Edit Bank Details' : 'Configure Bank Details')}
             </button>
           }
         >

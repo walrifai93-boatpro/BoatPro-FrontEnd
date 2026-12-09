@@ -2,19 +2,17 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { motion } from 'framer-motion'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
-import { ShieldCheck, History, Ship, Plus, Download, FileCheck2, Award, Check } from 'lucide-react'
+import { ShieldCheck, History, Ship, Plus, Download } from 'lucide-react'
 import { catByKey, money, MAINT_CATEGORIES } from '../maintData'
 import { PageWrap, ChartTip } from './_shared'
 import { Section, Modal, Counter, printDoc, download, toCSV, EmptyState } from '../../ui'
 import { maintToast, MaintHeader, MBadge, HealthRing, MaintViewToggle } from '../maintUi'
 import { useLimitAwareAction } from '../../shared/packageLimit'
 import {
-  maintenancePortalApi, type MaintenanceInspection, type MaintenanceWarranty,
+  maintenancePortalApi, type MaintenanceWarranty,
   type MaintenanceServiceHistoryEntry, type BoatHealth, type ApiFleetAccount,
 } from '../../api'
 import { formatPortalDate, formatPortalNumber, formatPortalPercent, localizedField, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
-
-type QCState = 'Pending' | 'Approved' | 'Rework'
 
 /** "Jan 2026" — matches the compact coverage-window display the warranty
  * register used before it was backend-driven. */
@@ -38,22 +36,16 @@ const MAINTENANCE_CATEGORY_KEYS = MAINT_CATEGORIES.map(c => c.key)
 const categoryLabel = (key: string) => translatePortalText(catByKey(key).name)
 const catIcon = (key: string) => catByKey(key)
 
-// ══════════ QUALITY & WARRANTY (§17, §18) ══════════
-export function MaintQuality() { return <QualityPage /> }
-function QualityPage() {
+// ══════════ WARRANTY REGISTER (§18) ══════════
+// This page used to be "Quality & Warranty" with a QC queue in front of the
+// register. That queue kept Approve/Rework in React state only (gone on
+// reload), showed a hard-coded 94% pass rate and printed certificates off it.
+// Quality control is the work order's own `quality_check` step, so the queue
+// was removed; the warranty register is real and is the only place warranty
+// records are created (they feed the Warranty report).
+export function MaintWarranties() { return <WarrantiesPage /> }
+function WarrantiesPage() {
   const [warranties, setWarranties] = useState<MaintenanceWarranty[]>([])
-  const [inspections, setInspections] = useState<MaintenanceInspection[]>([])
-
-  const inspCfg: TableFiltersConfig<MaintenanceInspection> = useMemo(() => ({
-    searchFields: (ins) => [ins.boatName, ins.type, ins.technician?.name],
-    filters: [
-      { key: 'type', label: 'Inspection type', get: (ins) => ins.type },
-      { key: 'status', label: 'Status', get: (ins) => ins.status },
-      { key: 'boat', label: 'Boat', get: (ins) => ins.boatName },
-      { key: 'tech', label: 'Technician', get: (ins) => ins.technician?.name },
-    ],
-  }), [])
-  const inspTf = useTableFilters(inspections, inspCfg)
 
   /**
    * Warranties are filtered by what is about to lapse, for the same reason the
@@ -86,10 +78,8 @@ function QualityPage() {
     ],
   }), [])
   const warTf = useTableFilters(warranties, warCfg)
-  const [qc, setQc] = useState<Record<string, QCState>>({})
   const [claimOpen, setClaimOpen] = useState(false)
   const [claimBusy, setClaimBusy] = useState(false)
-  const [certFor, setCertFor] = useState<MaintenanceInspection | null>(null)
 
   const loadWarranties = () => {
     maintenancePortalApi.warranties()
@@ -98,30 +88,9 @@ function QualityPage() {
   }
 
   useEffect(() => {
-    maintenancePortalApi.inspections({ limit: 100 })
-      .then(res => setInspections(res.data.items || []))
-      .catch(err => maintToast('Could not load inspections', 'warn'))
     loadWarranties()
   }, [])
 
-  const reworks = Object.values(qc).filter(v => v === 'Rework').length
-  const certified = Object.values(qc).filter(v => v === 'Approved').length
-
-  const setState = (id: string, state: QCState, boat: string) => {
-    setQc(m => ({ ...m, [id]: state }))
-    maintToast(state === 'Approved' ? `${boat} passed QC — certified` : `Rework requested for ${boat}`, state === 'Approved' ? 'success' : 'warn')
-  }
-  const issueCert = (ins: MaintenanceInspection) => {
-    printDoc(`${translatePortalText("Service Certificate")} — ${ins.boatName}`, `
-      <h1>${translatePortalText("Service Quality Certificate")}</h1><p class="sub">${translatePortalText("Certified on")} ${formatPortalDate(new Date())}</p>
-      <div class="row"><span>${translatePortalText("Vessel")}</span><span>${ins.boatName}</span></div>
-      <div class="row"><span>${translatePortalText("Inspection")}</span><span>${localizedField(ins, 'type') ?? translatePortalText(ins.type)}</span></div>
-      <div class="row"><span>${translatePortalText("Technician")}</span><span>${ins.technician?.name || translatePortalText('Unassigned')}</span></div>
-      <div class="row"><span>${translatePortalText("Quality score")}</span><span>${formatPortalNumber(ins.score || 0)} / ${formatPortalNumber(100)}</span></div>
-      <div class="row tot"><span>${translatePortalText("Result")}</span><span>${translatePortalText("PASSED — CERTIFIED")}</span></div>
-      <p style="margin-top:30px">${translatePortalText("Authorised signature")}: ____________________</p>`)
-    setCertFor(null)
-  }
   const addClaim = async (body: { boatName: string; item: string; kind: MaintenanceWarranty['kind']; vendor?: string }) => {
     setClaimBusy(true)
     try {
@@ -138,60 +107,8 @@ function QualityPage() {
 
   return (
     <PageWrap>
-      <MaintHeader title={translatePortalText("Quality & Warranty")} sub="Final inspections, supervisor review, quality scores, certification & warranty claims" icon={<ShieldCheck className="text-violet-500" />}
+      <MaintHeader title={translatePortalText("Warranties")} sub="Parts & service warranties, claims and expiry tracking" icon={<ShieldCheck className="text-violet-500" />}
         actions={<button className="btn-maint" onClick={() => setClaimOpen(true)}><Plus size={15} /> {translatePortalText("New warranty claim")}</button>} />
-
-      {/* quality control */}
-      <div className="mb-5 grid gap-5 lg:grid-cols-3">
-        <Section title={translatePortalText("Quality control queue")} sub={translatePortalText("Awaiting final inspection & supervisor sign-off")} className="lg:col-span-2">
-          <div className="space-y-3">
-            <TableToolbar state={inspTf} config={inspCfg} rows={inspections} noun="inspections"
-              searchPlaceholder="Search inspections by boat, type or technician..." />
-            {inspections.length > 0 && inspTf.filtered.length === 0 && (
-              <NoFilterMatches noun="inspections" onClear={inspTf.clear} />
-            )}
-            {inspTf.pagedRows.map((ins, i) => {
-              const state = qc[ins.id] ?? (ins.status === 'completed' ? 'Pending' : 'Approved') // if not completed, we'll pretend it's pending for UI purposes
-              const icon = ins.type.toLowerCase().includes('engine') ? '⚙️' : ins.type.toLowerCase().includes('electrical') ? '⚡' : '📋'
-              return (
-                <motion.div key={ins.id} initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}
-                  className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-sand/60 p-3">
-                  <span className="grid h-10 w-10 place-items-center rounded-xl bg-violet-50 text-lg">{icon}</span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-extrabold text-deep-900">{ins.boatName} · {localizedField(ins, 'type') ?? translatePortalText(ins.type)}</p>
-                    <p className="text-[11px] text-slate-400">{ins.workOrder?.code || translatePortalText("No WO")} · {ins.technician?.name || translatePortalText("Unassigned")}</p>
-                  </div>
-                  {ins.status !== 'scheduled' && <div className="text-center"><p className="font-display text-lg font-extrabold text-deep-900">{formatPortalNumber(ins.score || 0)}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText("Score")}</p></div>}
-                  {state === 'Pending' ? (
-                    <div className="flex gap-1.5">
-                      <button onClick={() => setState(ins.id, 'Approved', ins.boatName)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px]">{translatePortalText("Approve")}</button>
-                      <button onClick={() => setState(ins.id, 'Rework', ins.boatName)} className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-700 hover:bg-amber-100">{translatePortalText("Rework")}</button>
-                    </div>
-                  ) : state === 'Approved' ? (
-                    <div className="flex items-center gap-2">
-                      <span className="chip bg-emerald-50 text-emerald-700"><Check size={12} /> {translatePortalText("Certified")}</span>
-                      <button onClick={() => setCertFor(ins)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px]"><Award size={12} /> {translatePortalText("Cert")}</button>
-                    </div>
-                  ) : (
-                    <span className="chip bg-amber-50 text-amber-700">{translatePortalText("Rework requested")}</span>
-                  )}
-                </motion.div>
-              )
-            })}
-            <TablePagination state={inspTf} noun="inspections" />
-          </div>
-        </Section>
-        <Section title={translatePortalText("Quality metrics")} sub={translatePortalText("This month")}>
-          <div className="flex flex-col items-center gap-3 py-2">
-            <HealthRing score={94} size={110} label="QC pass" />
-            <div className="grid w-full grid-cols-2 gap-2 text-center text-xs">
-              <div className="rounded-xl bg-sand py-2"><p className="font-display text-lg font-extrabold text-deep-900">{reworks}</p><p className="text-[10px] font-bold uppercase text-slate-400">{translatePortalText("Reworks")}</p></div>
-              <div className="rounded-xl bg-sand py-2"><p className="font-display text-lg font-extrabold text-emerald-600">{certified}</p><p className="text-[10px] font-bold uppercase text-slate-400">{translatePortalText("Certified")}</p></div>
-            </div>
-            <button onClick={() => setCertFor(inspections.find(i => i.status !== 'scheduled') ?? inspections[0])} className="btn-maint w-full !justify-center !text-xs"><Award size={14} /> {translatePortalText("Issue certificate")}</button>
-          </div>
-        </Section>
-      </div>
 
       {/* warranties */}
       <Section title={translatePortalText("Warranty register")} sub={translatePortalText("Parts & service warranties, claims and expiry tracking")}
@@ -223,20 +140,6 @@ function QualityPage() {
       </Section>
 
       <WarrantyClaimModal open={claimOpen} onClose={() => setClaimOpen(false)} onSave={addClaim} busy={claimBusy} />
-
-      <Modal open={!!certFor} onClose={() => setCertFor(null)} title={translatePortalText("🏅 Issue service certificate")}>
-        {certFor && (
-          <div className="space-y-3">
-            <div className="rounded-2xl border-2 border-violet-200 bg-violet-50 p-5 text-center">
-              <Award size={32} className="mx-auto text-violet-500" />
-              <p className="mt-2 font-display text-lg font-extrabold text-deep-900">{certFor.boatName}</p>
-              <p className="text-xs text-slate-500">{localizedField(certFor, 'type') ?? translatePortalText(certFor.type)} {translatePortalText("· score")} {formatPortalNumber(certFor.score || 0)}/100</p>
-              <p className="mt-2 text-[11px] font-bold uppercase tracking-wide text-emerald-600">{translatePortalText("Passed — ready to certify")}</p>
-            </div>
-            <button onClick={() => issueCert(certFor)} className="btn-maint w-full !justify-center"><FileCheck2 size={14} /> {translatePortalText("Print certificate")}</button>
-          </div>
-        )}
-      </Modal>
     </PageWrap>
   )
 }

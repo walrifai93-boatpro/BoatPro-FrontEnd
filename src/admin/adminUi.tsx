@@ -5,11 +5,11 @@ import { translatePortalText, formatPortalNumber, formatPortalPercent } from '..
 
 // ── card / table view switcher ───────────────────────────────
 export function ViewToggle({ view, onChange }: { view: 'card' | 'table'; onChange: (v: 'card' | 'table') => void }) {
-  const opts = [{ k: 'card', icon: LayoutGrid, label: 'Cards' }, { k: 'table', icon: List, label: 'Table' }] as const
+  const opts = [{ k: 'card', icon: LayoutGrid, label: 'Cards', hint: 'Show as cards' }, { k: 'table', icon: List, label: 'Table', hint: 'Show as a table' }] as const
   return (
     <div className="flex gap-1 rounded-xl bg-white p-1 shadow-soft ring-1 ring-slate-100 dark:ring-white/10">
       {opts.map(o => (
-        <button key={o.k} onClick={() => onChange(o.k)} title={translatePortalText(`${o.label} view`)}
+        <button key={o.k} onClick={() => onChange(o.k)} title={translatePortalText(o.hint)}
           className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${view === o.k ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-glow' : 'text-slate-500 hover:text-deep-900'}`}>
           <o.icon size={13} />{translatePortalText(o.label)}
         </button>
@@ -39,6 +39,8 @@ const TONES: Record<string, string> = {
   // users / providers
   Active: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', Suspended: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
   Blocked: 'bg-rose-50 text-rose-600 ring-1 ring-rose-200', Pending: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
+  // closed by its owner from the app — final, unlike Blocked
+  'Deleted by user': 'bg-slate-700 text-white ring-1 ring-slate-800',
   Live: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', Rejected: 'bg-rose-50 text-rose-600 ring-1 ring-rose-200',
   Approved: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', Verified: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
   // bookings / txns
@@ -74,10 +76,13 @@ const TONES: Record<string, string> = {
   Online: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', Offline: 'bg-rose-50 text-rose-600 ring-1 ring-rose-200',
   'Low stock': 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
 }
-export function ABadge({ children, dot, label }: { children: string; dot?: boolean; label?: string }) {
+// `truncate` for free text such as a plan name: the chip shrinks and ends in an
+// ellipsis (full text on hover) instead of forcing its own width on the layout.
+export function ABadge({ children, dot, label, truncate, className = '' }: { children: string; dot?: boolean; label?: string; truncate?: boolean; className?: string }) {
+  const text = label ?? translatePortalText(children)
   return (
-    <span className={`chip ${TONES[children] ?? 'bg-slate-100 text-slate-600'}`}>
-      {dot && <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse-soft" />}{label ?? translatePortalText(children)}
+    <span className={`chip ${TONES[children] ?? 'bg-slate-100 text-slate-600'}${truncate ? ' min-w-0' : ''}${className ? ` ${className}` : ''}`} title={truncate ? text : undefined}>
+      {dot && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-current animate-pulse-soft" />}{truncate ? <span className="truncate">{text}</span> : text}
     </span>
   )
 }

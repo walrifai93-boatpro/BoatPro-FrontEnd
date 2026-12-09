@@ -40,7 +40,7 @@ export const TOPICS: readonly Topic[] = [
   { id: 'activity', label: 'Bookings & activity', chip: 'Bookings' },
   { id: 'customers', label: 'Customers', chip: 'Customers' },
   { id: 'team', label: 'Team & stock', chip: 'Team & stock' },
-  { id: 'compliance', label: 'Compliance & safety', chip: 'Compliance' },
+  { id: 'compliance', label: 'Documents & safety', chip: 'Documents & safety' },
   { id: 'platform', label: 'Platform', chip: 'Platform' },
 ]
 
@@ -110,59 +110,59 @@ const GROUP_TOPIC: Record<string, TopicId> = {
  * The server's wording is still what a report page shows underneath.
  */
 const PLAIN: Record<string, string> = {
-  executive: 'Platform-wide money, supply and what needs attention today.',
+  executive: 'The whole platform at a glance — money, providers and what needs attention today.',
   'provider-profile': 'Pick any provider and see everything about them — listings, bookings, money and documents.',
   revenue: 'Money coming in from bookings, by service.',
-  'finance-summary': 'Commission and subscription income by period and provider, as an Excel workbook.',
-  commission: 'Fees charged on bookings — collected and still owed.',
-  'provider-earnings': 'Gross sales, fees and net earnings, month by month.',
-  payouts: 'Money paid out, and money waiting to be paid.',
+  'finance-summary': 'BoatPro fee and plan income by period and provider, as an Excel file.',
+  commission: 'BoatPro fees charged on bookings — paid and still owed.',
+  'provider-earnings': 'Total sales, BoatPro fees and what the provider keeps, month by month.',
+  payouts: "Money sent to the provider's bank account, and money still waiting to be sent.",
   refunds: 'Refunded bookings and how much was returned.',
-  'commission-statements': 'Monthly fee statements — billed, settled and still owed.',
-  'tax-summary': 'Sales, VAT collected and totals, ready for filing.',
+  'commission-statements': 'Monthly statements of BoatPro fees — billed, paid and still owed.',
+  'tax-summary': 'Sales, VAT collected and totals, ready for your tax return.',
   'berth-revenue': 'Berth income — fees, utilities, services and VAT.',
   'dock-subscriptions': 'Long-stay dock contracts and what they bring in.',
-  'fuel-margin': 'Fuel sold against fuel bought — the margin per product.',
+  'fuel-margin': 'What each fuel sold for against what it cost — the profit on each one.',
   'maintenance-income': 'Work billed, collected and still outstanding.',
   'maintenance-unbilled': 'Finished jobs that have not been invoiced yet.',
   'trip-profitability': 'What each trip earned after fuel, marina and repair costs.',
   'boat-profitability': 'What each boat earned and cost, trip and general running costs together.',
-  subscriptions: 'Active and expired plans, with monthly recurring revenue.',
+  subscriptions: 'Active and expired plans, and how much they bring in each month.',
   coupons: 'Discount codes used and the discount given.',
 
   bookings: 'Every trip booking with its value and outcome.',
   cancellations: 'Cancellations, rejections and no-shows — and the value lost.',
-  'fleet-utilisation': 'How much each boat is booked against how much it could be.',
-  'marina-occupancy': 'Berth capacity, occupancy and revenue.',
+  'fleet-utilisation': 'How often each boat is booked compared with how often it could be.',
+  'marina-occupancy': 'How full the berths are, and what they earn.',
   'fuel-sales': 'Fuel orders, volume sold and revenue.',
-  'maintenance-jobs': 'Work orders by technician and how they ended.',
+  'maintenance-jobs': 'Repair jobs by technician and how they ended.',
   'marina-services': 'Bookings and income from marina services.',
-  'fuel-deliveries': 'Dockside fuel runs — timing, volume and delays.',
-  'maintenance-funnel': 'Enquiries quoted, accepted, declined and completed.',
+  'fuel-deliveries': 'Fuel orders served — how long they took, how much fuel, and any delays.',
+  'maintenance-funnel': 'Repair requests — how many got a price, were accepted, declined or finished.',
   'demand-pattern': 'The busiest days and hours for bookings.',
-  arrivals: 'Guests checked in at the gangway.',
+  arrivals: 'Guests checked in as they boarded.',
   'no-shows': 'Bookings where the guest did not turn up.',
   'trip-ledger': 'A simple list of every trip booking.',
 
   customers: 'Who booked in this period, with lifetime spend.',
   retention: 'How many customers come back after their first booking.',
-  reviews: 'Ratings, star breakdown and reply rate.',
-  loyalty: 'Loyalty tiers, points earned and redeemed.',
+  reviews: 'Ratings, how many of each star, and how often reviews got a reply.',
+  loyalty: 'Loyalty levels, and points earned and spent.',
 
   'technician-productivity': 'Jobs, hours and value produced by each technician.',
   'staff-attendance': 'Marina staff shifts, hours and absences.',
   'maintenance-parts': 'Parts stock against minimum levels, and the cost to restock.',
-  'fuel-inventory': 'Tank levels against capacity and reorder points.',
+  'fuel-inventory': 'How full each tank is, and when to order more.',
   'maintenance-catalogue': 'Your advertised services — price, jobs and rating.',
 
   'document-expiry': 'Documents and licences by how soon they expire.',
   'fleet-compliance': 'Documents held per boat — expiring or lapsed.',
   'maintenance-warranty': 'Warranties and when their cover ends.',
   'marina-incidents': 'Safety, security and damage incidents.',
-  'ai-verification': 'How document checks performed, and what needed a person.',
-  'risk-fraud': 'Fraud alerts, disputes and risk events per provider.',
+  'ai-verification': 'How the automatic document checks went, and which ones a person had to review.',
+  'risk-fraud': 'Fraud alerts, disputes and warning signs for each provider.',
 
-  'support-tickets': 'Support volume, response and resolution times.',
+  'support-tickets': 'How many support requests came in, and how fast they were answered and solved.',
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -262,6 +262,9 @@ const HIDDEN_IN: Partial<Record<ReportPortal, readonly string[]>> = {
     // Compliance / platform: niche, or a page of their own in the admin menu.
     'maintenance-warranty', 'marina-incidents', 'risk-fraud', 'support-tickets',
   ],
+  // Withdrawn from providers (the server offers it to admins only now); hidden here
+  // too so it goes before the backend deploy does.
+  marina: ['staff-attendance'],
 }
 
 /** The cards a console's finder shows: everything it can run, less what it hides. */

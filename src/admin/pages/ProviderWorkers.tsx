@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { TableToolbar, useTableFilters, type TableFiltersConfig } from '../../shared/TableFilters'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -7,13 +7,32 @@ import {
   Mail, Building2, MapPin, Calendar, FileText, UserCheck, ShieldAlert
 } from 'lucide-react'
 import { adminPortalApi, type AdminWorkerApproval, type WorkerApprovalStatus } from '../../api'
-import { translatePortalText  , formatPortalDate, formatPortalNumber} from '../../i18n/runtime'
+import { translatePortalText  , translatePortalTemplate, formatPortalDate, formatPortalNumber} from '../../i18n/runtime'
 import { AdminHeader, ViewToggle } from '../adminUi'
 import { PageWrap, seededAvatar } from './_shared'
 import { Section, toast, Modal } from '../../ui'
 import type { DomainCfg } from './ProviderDomain'
+import { verticalWord } from './ProviderDomainConfig'
+import { MaintCategoryBadge, maintCategoryOf, useMaintCategories } from '../../shared/maintCategories'
+import type { MaintenanceCategory } from '../../api'
+
+/**
+ * The maintenance categories a worker is kept to (ramp, workshop, …). None
+ * means every category their shop offers, which is said rather than left blank.
+ */
+function WorksIn({ worker, categories }: { worker: AdminWorkerApproval; categories: MaintenanceCategory[] }) {
+  if (worker.kind !== 'maintenance') return null
+  const keys = worker.serviceCategories ?? []
+  if (!keys.length) return <p className="truncate text-[11px] text-slate-400">{translatePortalText('Works in every category of their shop')}</p>
+  return (
+    <div className="mt-1 flex flex-wrap gap-1">
+      {keys.map((k) => <MaintCategoryBadge key={k} category={maintCategoryOf(k, categories)} />)}
+    </div>
+  )
+}
 
 export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
+  const maintCategories = useMaintCategories()
   const kind = cfg.slug as 'fuel' | 'marina' | 'maintenance' | 'boat'
 
   const [items, setItems] = useState<AdminWorkerApproval[]>([])
@@ -29,23 +48,46 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
   const [rejectReason, setRejectReason] = useState('')
   const [rejectBusy, setRejectBusy] = useState(false)
 
+  // A failed load used to leave "No worker requests found" on screen — an empty
+  // queue, as far as anyone reading it could tell.
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // Latest request only: switching vertical mid-load must not let the older
+  // vertical's queue land here.
+  const loadSeq = useRef(0)
+
   const loadWorkers = useCallback(async (isSilent = false) => {
+    const seq = ++loadSeq.current
     if (!isSilent) setLoading(true)
     else setRefreshing(true)
     try {
       const res = await adminPortalApi.workerApprovals('all', kind)
+      if (seq !== loadSeq.current) return
       setItems(res.data.items || [])
+      setLoadError(null)
     } catch (err) {
-      toast(translatePortalText(err instanceof Error ? err.message : 'Could not load worker requests'), 'warn')
+      if (seq !== loadSeq.current) return
+      if (isSilent) toast(translatePortalText(err instanceof Error ? err.message : 'Could not load worker requests'), 'warn')
+      else { setItems([]); setLoadError(translatePortalText(err instanceof Error ? err.message : 'Could not load worker requests')) }
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (seq === loadSeq.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [kind])
 
   useEffect(() => {
+    setItems([])
     loadWorkers()
   }, [loadWorkers])
+
+  /**
+   * A rejected worker of any type can be reconsidered and approved: the server
+   * (`assertWorkerDecision`) accepts rejected → approved and reactivates the
+   * account. Only a worker who is not rejected has nothing to re-approve.
+   */
+  const canReapprove = (w: AdminWorkerApproval) => w.status === 'rejected'
+  const reapproveBlockedHint = 'Re-approval is not supported for this worker type yet — the provider can add them again'
 
   // Counts
   const pendingCount = items.filter(w => w.status === 'pending').length
@@ -106,6 +148,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
 
   // Approve action
   const handleApprove = async (worker: AdminWorkerApproval) => {
+    if (busyId) return
     setBusyId(worker.id)
     try {
       await adminPortalApi.reviewWorker(worker.kind, worker.id, 'approved')
@@ -116,6 +159,9 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
       }
     } catch (err) {
       toast(translatePortalText(err instanceof Error ? err.message : 'Approval failed'), 'warn')
+      // Most often another admin decided first ("already been reviewed"); the
+      // row would otherwise keep offering a decision that no longer exists.
+      loadWorkers(true)
     } finally {
       setBusyId(null)
     }
@@ -143,6 +189,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
       setRejectingWorker(null)
     } catch (err) {
       toast(translatePortalText(err instanceof Error ? err.message : 'Rejection failed'), 'warn')
+      loadWorkers(true) // see handleApprove
     } finally {
       setRejectBusy(false)
     }
@@ -176,7 +223,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
       <AdminHeader
         icon={cfg.icon}
         title={`${cfg.name} Worker Requests`}
-        sub={`Review, verify, and approve staff access requests submitted by ${cfg.provPlural.toLowerCase()}.`}
+        sub={translatePortalTemplate('Review, verify, and approve staff access requests submitted by {{vertical}} providers.', { vertical: verticalWord(cfg) })}
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -211,7 +258,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
               <Clock size={14} />
             </span>
           </div>
-          <p className="mt-2 font-display text-2xl font-black text-amber-800">{formatPortalNumber(pendingCount)}</p>
+          <p className="mt-2 font-display text-2xl font-black text-amber-800">{loading || loadError ? '—' : formatPortalNumber(pendingCount)}</p>
         </motion.div>
 
         <motion.div
@@ -231,7 +278,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
               <CheckCircle2 size={14} />
             </span>
           </div>
-          <p className="mt-2 font-display text-2xl font-black text-emerald-800">{formatPortalNumber(approvedCount)}</p>
+          <p className="mt-2 font-display text-2xl font-black text-emerald-800">{loading || loadError ? '—' : formatPortalNumber(approvedCount)}</p>
         </motion.div>
 
         <motion.div
@@ -251,7 +298,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
               <XCircle size={14} />
             </span>
           </div>
-          <p className="mt-2 font-display text-2xl font-black text-rose-800">{formatPortalNumber(rejectedCount)}</p>
+          <p className="mt-2 font-display text-2xl font-black text-rose-800">{loading || loadError ? '—' : formatPortalNumber(rejectedCount)}</p>
         </motion.div>
 
         <motion.div
@@ -271,7 +318,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
               <Users size={14} />
             </span>
           </div>
-          <p className="mt-2 font-display text-2xl font-black text-deep-900">{formatPortalNumber(totalCount)}</p>
+          <p className="mt-2 font-display text-2xl font-black text-deep-900">{loading || loadError ? '—' : formatPortalNumber(totalCount)}</p>
         </motion.div>
       </div>
 
@@ -306,14 +353,19 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
         config={filterCfg}
         rows={byStatus}
         noun="workers"
-        searchPlaceholder={translatePortalText(`Search ${cfg.name.toLowerCase()} workers, email or business…`)}
+        searchPlaceholder={translatePortalTemplate('Search {{vertical}} workers, email or business…', { vertical: verticalWord(cfg) })}
       />
 
       {/* Main List / Table */}
       {loading ? (
         <div className="card p-12 text-center text-sm text-slate-400">
           <Clock className="mx-auto mb-2 animate-spin text-emerald-500" size={24} />
-          {translatePortalText("\r\n          Loading ")}{translatePortalText(cfg.name)} {translatePortalText(" worker requests…\r\n        ")}</div>
+          {translatePortalTemplate('Loading {{vertical}} worker requests…', { vertical: verticalWord(cfg) })}</div>
+      ) : loadError ? (
+        <div className="card flex flex-wrap items-center justify-between gap-3 !border-rose-200 !bg-rose-50 p-4 text-sm text-rose-700">
+          <span className="flex items-center gap-2"><AlertCircle size={15} className="shrink-0" /> {loadError}</span>
+          <button onClick={() => loadWorkers()} className="btn-ghost !py-1.5 !px-3 !text-xs !text-rose-700 border border-rose-200 bg-white"><RefreshCw size={12} /> {translatePortalText('Retry')}</button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="card p-12 text-center text-slate-400">
           <ShieldCheck size={36} className="mx-auto mb-2 text-slate-300" />
@@ -322,8 +374,8 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
             {tf.activeCount > 0
               ? translatePortalText('No requests match your current filters.')
               : statusFilter === 'pending'
-              ? translatePortalText(`There are no pending ${cfg.name.toLowerCase()} worker approvals.`)
-              : translatePortalText(`No workers registered under ${statusFilter} status.`)}
+              ? translatePortalTemplate('There are no pending {{vertical}} worker approvals.', { vertical: verticalWord(cfg) })
+              : translatePortalTemplate('No workers registered under {{status}} status.', { status: translatePortalText(statusFilter) })}
           </p>
         </div>
       ) : view === 'table' ? (
@@ -356,7 +408,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                       />
                       <div className="min-w-0">
                         <p className="truncate text-sm font-extrabold text-deep-900">{worker.name}</p>
-                        <p className="truncate text-xs text-slate-500">{worker.email || 'No email provided'}</p>
+                        <p className="truncate text-xs text-slate-500">{worker.email ? <bdi dir="ltr">{worker.email}</bdi> : translatePortalText('No email provided')}</p>
                         <p className="mt-0.5 text-[10px] font-semibold text-slate-400">
                           {translatePortalText("\r\n                          Requested ")}{formatPortalDate(new Date(worker.createdAt), { dateStyle: 'medium' })}
                         </p>
@@ -373,18 +425,27 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                           station, a marina. This was the fixed text
                           "<kind> station / facility" on every row. */}
                       {worker.location && <p className="truncate text-[11px] text-slate-400" title={worker.location}>{worker.location}</p>}
+                      <WorksIn worker={worker} categories={maintCategories.all} />
                     </div>
 
                     {/* Role */}
                     <div>
                       <span className="inline-block rounded-lg bg-sand px-2.5 py-1 text-xs font-bold text-slate-700 border border-slate-200/60 whitespace-nowrap">
-                        {translatePortalText(worker.role || 'Staff Attendant')}
+                        {/* No invented "Staff Attendant" for a worker with no role on record. */}
+                        {translatePortalText(worker.role || 'Role not set')}
                       </span>
                     </div>
 
                     {/* Status */}
                     <div className="whitespace-nowrap">
                       {getStatusBadge(worker.status)}
+                      {/* Marina staff can be approved before they accept: say which step they are on. */}
+                      {worker.stage === 'invited' && (
+                        <p className="mt-1 text-[11px] text-sky-700">{translatePortalText('Invite not accepted yet')}</p>
+                      )}
+                      {worker.stage === 'pending_approval' && worker.status === 'pending' && (
+                        <p className="mt-1 text-[11px] text-amber-700">{translatePortalText('Accepted — waiting on you')}</p>
+                      )}
                       {worker.rejectionReason && worker.status === 'rejected' && (
                         <p className="mt-1 text-[11px] text-rose-600 line-clamp-1 italic">
                           "{worker.rejectionReason}"
@@ -428,10 +489,10 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
 
                       {worker.status === 'rejected' && (
                         <button
-                          disabled={busyId === worker.id}
+                          disabled={busyId === worker.id || !canReapprove(worker)}
                           onClick={() => handleApprove(worker)}
-                          className="btn-ghost !py-1.5 !px-2.5 !text-xs text-emerald-600 hover:bg-emerald-50"
-                          title={translatePortalText("Re-approve worker")}
+                          className="btn-ghost !py-1.5 !px-2.5 !text-xs text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                          title={translatePortalText(canReapprove(worker) ? "Re-approve worker" : reapproveBlockedHint)}
                         >
                           <Check size={13} />
                           <span>{translatePortalText("Re-approve")}</span>
@@ -465,7 +526,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                     />
                     <div>
                       <h4 className="text-sm font-black text-deep-900">{worker.name}</h4>
-                      <p className="text-xs text-slate-500">{worker.email || 'No email'}</p>
+                      <p className="text-xs text-slate-500">{worker.email ? <bdi dir="ltr">{worker.email}</bdi> : translatePortalText('No email')}</p>
                     </div>
                   </div>
                   {getStatusBadge(worker.status)}
@@ -476,6 +537,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                     <span className="text-slate-400 font-semibold">{translatePortalText("Assigned Provider:")}</span>
                     <span className="font-bold text-deep-900 truncate max-w-[160px]">{worker.providerName}</span>
                   </div>
+                  <WorksIn worker={worker} categories={maintCategories.all} />
                   {worker.location && (
                     <div className="flex items-center justify-between">
                       <span className="text-slate-400 font-semibold">{translatePortalText(worker.kind === 'boat' ? 'Boats:' : 'Location:')}</span>
@@ -528,9 +590,10 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
 
                 {worker.status === 'rejected' && (
                   <button
-                    disabled={busyId === worker.id}
+                    disabled={busyId === worker.id || !canReapprove(worker)}
                     onClick={() => handleApprove(worker)}
-                    className="btn-ghost !py-1.5 !px-3 text-xs text-emerald-600 hover:bg-emerald-50"
+                    className="btn-ghost !py-1.5 !px-3 text-xs text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={canReapprove(worker) ? undefined : translatePortalText(reapproveBlockedHint)}
                   >
                     <Check size={13} /> {translatePortalText(" Re-approve\r\n                  ")}</button>
                 )}
@@ -550,13 +613,13 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                 alt={viewingWorker.name}
                 className="h-16 w-16 rounded-full border-2 border-emerald-400 object-cover shadow"
               />
-              <div className="text-center sm:text-left min-w-0 flex-1">
+              <div className="text-center sm:text-start min-w-0 flex-1">
                 <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
                   <h3 className="text-xl font-black">{viewingWorker.name}</h3>
                   {getStatusBadge(viewingWorker.status)}
                 </div>
                 <p className="mt-1 text-sm font-semibold text-emerald-300">{translatePortalText(viewingWorker.role)}</p>
-                <p className="text-xs text-slate-300">{viewingWorker.email || 'No email'}</p>
+                <p className="text-xs text-slate-300">{viewingWorker.email ? <bdi dir="ltr">{viewingWorker.email}</bdi> : translatePortalText('No email')}</p>
               </div>
             </div>
 
@@ -565,6 +628,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                 <p className="font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Provider & Facility")}</p>
                 <p className="text-sm font-black text-deep-900">{viewingWorker.providerName}</p>
                 {viewingWorker.location && <p className="text-slate-500">{viewingWorker.location}</p>}
+                <WorksIn worker={viewingWorker} categories={maintCategories.all} />
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-sand/50 p-4 space-y-2 text-xs">
@@ -601,7 +665,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                     onClick={() => handleApprove(viewingWorker)}
                     className="btn-admin text-xs font-bold"
                   >
-                    <Check size={14} /> {translatePortalText(" Approve Access\r\n                  ")}</button>
+                    <Check size={14} /> {busyId === viewingWorker.id ? translatePortalText('Approving...') : translatePortalText(" Approve Access\r\n                  ")}</button>
                 </>
               )}
               <button className="btn-ghost" onClick={() => setViewingWorker(null)}>
@@ -645,7 +709,7 @@ export function ProviderWorkers({ cfg }: { cfg: DomainCfg }) {
                 disabled={rejectBusy || !rejectReason.trim()}
                 className="btn-ghost !bg-rose-600 !text-white hover:!bg-rose-700 text-xs font-bold disabled:opacity-50"
               >
-                {rejectBusy ? 'Rejecting...' : 'Confirm Rejection'}
+                {translatePortalText(rejectBusy ? 'Rejecting...' : 'Confirm Rejection')}
               </button>
             </div>
           </form>

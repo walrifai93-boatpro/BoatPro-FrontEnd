@@ -1,18 +1,26 @@
 import React, { useEffect, useState, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { businessNameOf } from '../../utils/localizedName'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Users, BadgeCheck, ShieldAlert, Plus, Download, Check, X, Eye, KeyRound, LogIn, Ban, FileCheck2, Trash2 } from 'lucide-react'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
-import { money, type KycItem, USER_ROLES, avatar } from '../adminData'
+import { money, type KycItem, avatar } from '../adminData'
 import { listingPhoto } from '../../images'
 import { PageWrap, toKycItem } from './_shared'
 import { Section, Modal, toast, Stars, Counter, Img, downloadCsv } from '../../ui'
 import { AdminHeader, ABadge, AProgress } from '../adminUi'
-import { adminPortalApi, authApi, documentsApi, type AdminPortalUser, type AdminUserStats, type AdminWorkerApproval, type ApiVendor, type ApiKycDocument } from '../../api'
-import { confirmAndRun } from '../../async'
-import { formatPortalDate, formatPortalNumber, formatPortalPercent, translatePortalText } from '../../i18n/runtime'
+import { adminPortalApi, authApi, documentsApi, fileUrl, type AdminAccountDetails, type AdminPortalUser, type AdminUserStats, type AdminWorkerApproval, type ApiVendor, type ApiKycDocument } from '../../api'
+import { roleCountsFrom, roleMeta, type RoleCount } from '../roleMeta'
+import { confirmAndRun, errorMessage } from '../../async'
+import { useAuth } from '../../auth'
+import { formatPortalDate, formatPortalNumber, formatPortalPercent, translatePortalText, translatePortalTemplate } from '../../i18n/runtime'
+import { label as plainLabel } from './risk/riskShared'
+import { PasswordManager } from './AdminPasswords'
 
-const roleLabels: Record<string, string> = { customer: 'Customer', boat_owner: 'Boat Owner', boat_provider: 'Boat Provider', marina_provider: 'Marina Provider', fuel_provider: 'Fuel Provider', maintenance_provider: 'Maintenance Provider', admin: 'Admin' }
+type UsersTab = 'accounts' | 'staff' | 'passwords'
+
+/** Roles whose `onboarding.status` is enforced — the only ones "Suspend" means anything for. */
+const PROVIDER_ROLE_KEYS = ['boat_provider', 'marina_provider', 'fuel_provider', 'maintenance_provider']
 
 const vendorCategoryLabels: Record<string, string> = { spare_parts: 'Spare Parts', cleaning: 'Cleaning', rescue: 'Rescue', provisioning: 'Provisioning', media: 'Media', other: 'Other' }
 const vendorStatusLabels: Record<string, 'Approved' | 'Pending' | 'Suspended'> = { approved: 'Approved', pending: 'Pending', suspended: 'Suspended' }
@@ -33,31 +41,130 @@ const mapVendor = (v: ApiVendor): UiVendor => ({
 })
 
 /**
- * One account, as this directory shows it.
+ * One account, as this directory shows it — with what kind of account it is:
+ * who a worker works for, a provider's business, an admin's department.
  */
-const mapUser = (u: AdminPortalUser, stats?: AdminUserStats): any => ({
-  id: u.id || u._id,
-  name: u.name,
-  email: u.email,
-  avatar: u.avatar || avatar(1),
-  role: translatePortalText(roleLabels[u.role] || u.role),
-  roleKey: u.role,
-  status: !u.isActive ? 'Blocked' : u.onboarding?.status === 'suspended' ? 'Suspended' : u.onboarding?.status === 'pending' ? 'Pending' : 'Active',
-  verified: u.onboarding?.status === 'approved',
-  joinedAt: u.createdAt || '',
-  joined: u.createdAt ? formatPortalDate(u.createdAt) : '—',
-  bookings: stats?.bookings ?? 0,
-  spend: stats?.spend ?? 0,
-  lastOrderAt: stats?.lastOrderAt ?? null,
-  country: u.business?.country || '—',
-  tags: u.onboarding?.status === 'pending' ? ['New'] : []
-})
+const mapUser = (u: AdminPortalUser, stats?: AdminUserStats, d?: AdminAccountDetails): any => {
+  const roleKey = u.role === 'admin' && d?.adminTeam?.scope === 'team' ? 'admin_team' : u.role
+  const job = d?.employment
+  const team = d?.adminTeam
+  /*
+    A worker or a team member has a lifecycle of their own before they can
+    sign in — awaiting BoatPro's approval, an invitation not yet accepted — and
+    their login sits switched off meanwhile. That read as "Blocked", which
+    sent admins to "unblock" people who simply had not been approved yet.
+  */
+  /*
+    Deleted by its owner from the app: final, so it outranks every other state
+    — nothing here can reactivate it (the API refuses), unlike Blocked.
+  */
+  const status =
+    u.deletedAt ? 'Deleted by user'
+      : team?.status === 'invited' ? 'Invited'
+      : team?.status === 'disabled' ? 'Disabled'
+      : job?.approvalStatus === 'pending' ? 'Pending'
+      : job?.approvalStatus === 'rejected' ? 'Rejected'
+      : !u.isActive ? 'Blocked'
+      : u.onboarding?.status === 'suspended' ? 'Suspended'
+      : u.onboarding?.status === 'pending' ? 'Pending'
+      : 'Active'
+  /** The second line under the role: where this person fits. */
+  const context = job
+    ? [job.staffRole, job.employerName].filter(Boolean).join(' · ')
+    : team?.scope === 'team' ? [team.department, team.title].filter(Boolean).join(' · ')
+    : d?.business?.name || (d?.supportAgent ? translatePortalTemplate('{{count}} help desks', { count: formatPortalNumber(d.supportAgent.desks.length) }) : '')
+  return {
+    id: u.id || u._id,
+    name: u.name,
+    // A deleted provider's live email is a placeholder; the original is kept for us.
+    email: u.deletedIdentity?.email || u.email,
+    phone: d?.phone || u.phone || u.deletedIdentity?.phone || '',
+    deleted: !!u.deletedAt,
+    deletedAt: u.deletedAt ?? null,
+    avatar: fileUrl(u.avatar) || avatar(1),
+    role: translatePortalText(roleMeta(roleKey).label),
+    roleKey,
+    roleIcon: roleMeta(roleKey).icon,
+    context,
+    isActive: u.isActive,
+    status,
+    verified: u.onboarding?.status === 'approved' || job?.approvalStatus === 'approved',
+    joinedAt: u.createdAt || '',
+    joined: u.createdAt ? formatPortalDate(u.createdAt) : '—',
+    lastActiveAt: d?.lastActiveAt ?? null,
+    bookings: stats?.bookings ?? 0,
+    spend: stats?.spend ?? 0,
+    lastOrderAt: stats?.lastOrderAt ?? null,
+    country: [d?.city, d?.country || u.business?.country].filter(Boolean).join(', ') || '—',
+    employerName: job?.employerName ?? '',
+    details: d ?? {},
+    tags: u.onboarding?.status === 'pending' ? ['New'] : [],
+  }
+}
+
+/** Where each vertical's staff are managed — the worker pages under each provider panel. */
+const STAFF_PAGE: Record<string, string> = {
+  fuel: '/admin/fuel/workers', maintenance: '/admin/maintenance/workers', marina: '/admin/marina/workers', boat: '/admin/boat/workers',
+}
+const STAFF_KIND_LABEL: Record<string, string> = {
+  fuel: 'Fuel staff', maintenance: 'Maintenance technician', marina: 'Marina worker', boat: 'Boat crew',
+}
+const STAFF_KIND_ICON: Record<string, string> = { fuel: '⛽', maintenance: '🔧', marina: '⚓', boat: '🧭' }
+const APPROVAL_LABEL: Record<string, string> = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' }
+const STAGE_LABEL: Record<string, string> = {
+  invited: 'Invitation sent', pending_approval: 'Waiting for BoatPro', active: 'Working', disabled: 'Switched off by provider',
+  revoked: 'Invitation withdrawn', removed: 'Removed',
+}
+
+/** Approve or decline one staff member — shared by the queue and the staff directory. */
+async function reviewStaff(worker: AdminWorkerApproval, decision: 'approved' | 'rejected', onDone: () => void) {
+  await confirmAndRun({
+    title: decision === 'approved'
+      ? translatePortalTemplate('Approve {{name}}?', { name: worker.name })
+      : translatePortalTemplate('Decline {{name}}?', { name: worker.name }),
+    body:
+      decision === 'approved'
+        ? translatePortalTemplate('{{name}} will be able to sign in and work for {{business}}.', { name: worker.name, business: worker.providerName })
+        : translatePortalTemplate('{{name}} will see your reason, so tell them what to fix.', { name: worker.name }),
+    confirmLabel: decision === 'approved' ? translatePortalText('Approve') : translatePortalText('Decline'),
+    busyLabel: decision === 'approved' ? translatePortalText('Approving…') : translatePortalText('Declining…'),
+    danger: decision === 'rejected',
+    input:
+      decision === 'rejected'
+        ? {
+            label: translatePortalText('Reason (shown to the worker)'),
+            placeholder: translatePortalText('e.g. The licence photo is unreadable — please upload a clearer copy.'),
+            required: true,
+            multiline: true,
+            maxLength: 500,
+          }
+        : undefined,
+    success: decision === 'approved'
+      ? translatePortalTemplate('{{name}} is approved', { name: worker.name })
+      : translatePortalTemplate('{{name}} was declined', { name: worker.name }),
+    run: async reason => {
+      await adminPortalApi.reviewWorker(worker.kind, worker.id, decision, reason.trim() || undefined)
+      onDone()
+    },
+  })
+}
 
 // ══════════ USER MANAGEMENT (§2) — platform-wide master account directory ══════════
-// Every account across every role — customers, owners, providers, vendors & staff.
-export function AdminUsers() { return <UsersPage /> }
+// Every account across every role — customers, providers, their staff and the
+// BoatPro team — plus every provider's staff roster, login or not.
+export function AdminUsers() {
+  const [params, setParams] = useSearchParams()
+  const raw = params.get('tab')
+  const tab: UsersTab = raw === 'staff' || raw === 'passwords' ? raw : 'accounts'
+  const setTab = (next: UsersTab) => {
+    const p = new URLSearchParams(params)
+    if (next !== 'accounts') p.set('tab', next); else p.delete('tab')
+    setParams(p, { replace: true })
+  }
+  return <UsersPage tab={tab} setTab={setTab} />
+}
 
-function WorkerApprovalQueue() {
+function WorkerApprovalQueue({ onChange }: { onChange?: () => void }) {
   const [items, setItems] = useState<AdminWorkerApproval[]>([])
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -65,8 +172,10 @@ function WorkerApprovalQueue() {
   const load = () => {
     setLoading(true)
     adminPortalApi.workerApprovals('pending')
-      .then(res => setItems(res.data.items))
-      .catch(() => toast(translatePortalText('Failed to load worker approvals'), 'warn'))
+      // Say what went wrong — "please refresh" was all it said, and refreshing
+      // never helped when the server itself was failing.
+      .catch(err => { toast(`${translatePortalText('Could not load the staff waiting for approval')}: ${errorMessage(err)}`, 'warn'); return null })
+      .then(res => { if (res) setItems(res.data.items) })
       .finally(() => setLoading(false))
   }
 
@@ -75,30 +184,9 @@ function WorkerApprovalQueue() {
   const review = async (worker: AdminWorkerApproval, decision: 'approved' | 'rejected') => {
     setBusyId(worker.id)
     try {
-      await confirmAndRun({
-        title: decision === 'approved' ? `${translatePortalText('Approve')} ${worker.name}?` : `${translatePortalText('Decline')} ${worker.name}?`,
-        body:
-          decision === 'approved'
-            ? `${worker.name} ${translatePortalText('will be able to sign in and work for')} ${worker.providerName}.`
-            : `${worker.name} ${translatePortalText('will be told why, so write something they can act on.')}`,
-        confirmLabel: decision === 'approved' ? translatePortalText('Approve') : translatePortalText('Decline'),
-        busyLabel: decision === 'approved' ? translatePortalText('Approving…') : translatePortalText('Declining…'),
-        danger: decision === 'rejected',
-        input:
-          decision === 'rejected'
-            ? {
-                label: translatePortalText('Reason (shown to the worker)'),
-                placeholder: translatePortalText('e.g. The licence photo is unreadable — please upload a clearer copy.'),
-                required: true,
-                multiline: true,
-                maxLength: 500,
-              }
-            : undefined,
-        success: `${worker.name} ${decision === 'approved' ? translatePortalText('approved') : translatePortalText('declined')}`,
-        run: async reason => {
-          await adminPortalApi.reviewWorker(worker.kind, worker.id, decision, reason.trim() || undefined)
-          setItems(current => current.filter(item => !(item.id === worker.id && item.kind === worker.kind)))
-        },
+      await reviewStaff(worker, decision, () => {
+        setItems(current => current.filter(item => !(item.id === worker.id && item.kind === worker.kind)))
+        onChange?.()
       })
     } finally {
       setBusyId(null)
@@ -107,21 +195,21 @@ function WorkerApprovalQueue() {
 
   if (!loading && items.length === 0) return null
   return (
-    <Section title={translatePortalText('Worker approvals')} sub={translatePortalText('Fuel, maintenance, and marina workers cannot use provider portals until an admin approves them')} className="mb-5">
+    <Section title={translatePortalText('Staff waiting for approval')} sub={translatePortalText('Staff added by a provider cannot sign in to the staff app until you approve them.')} className="mb-5">
       {loading ? (
-        <div className="py-5 text-center text-sm text-slate-400">{translatePortalText('Loading worker approvals…')}</div>
+        <div className="py-5 text-center text-sm text-slate-400">{translatePortalText('Loading staff waiting for approval…')}</div>
       ) : (
         <div className="space-y-2">
           {items.map(worker => (
             <div key={`${worker.kind}-${worker.id}`} className="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/50 p-3 sm:flex-row sm:items-center">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white text-lg shadow-sm">
-                {worker.kind === 'marina' ? '⚓' : worker.kind === 'fuel' ? '⛽' : '🔧'}
+                {STAFF_KIND_ICON[worker.kind] ?? '🧑‍🔧'}
               </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-extrabold text-deep-900">{worker.name}</p>
-                <p className="truncate text-xs text-slate-500">{worker.email || translatePortalText('No email')} · {translatePortalText(worker.role)} · {worker.providerName}</p>
+                <p className="truncate text-xs text-slate-500">{worker.email || translatePortalText('No email')} · {plainLabel(worker.role)} · {worker.providerName}{worker.location ? ` · ${worker.location}` : ''}</p>
                 <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700">
-                  {worker.kind === 'fuel' ? translatePortalText('Fuel staff') : worker.kind === 'maintenance' ? translatePortalText('Maintenance technician') : translatePortalText('Marina worker')} · {translatePortalText('added')} {formatPortalDate(worker.createdAt)}
+                  {translatePortalText(STAFF_KIND_LABEL[worker.kind] ?? 'Staff')} · {translatePortalTemplate('Added {{date}}', { date: formatPortalDate(worker.createdAt) })}
                 </p>
               </div>
               <div className="flex shrink-0 gap-2">
@@ -134,36 +222,198 @@ function WorkerApprovalQueue() {
       )}
     </Section>
   )
-} 
-function UsersPage() {
+}
+
+/**
+ * Every provider's staff, across all four verticals — including people with
+ * no BoatPro login yet (a technician kept on the roster, an invite nobody has
+ * accepted), who never appear among the accounts.
+ */
+function StaffDirectory() {
+  const [items, setItems] = useState<AdminWorkerApproval[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const nav = useNavigate()
+
+  const load = () => {
+    setLoading(true)
+    adminPortalApi.workerApprovals('all', 'all')
+      .then(res => { setItems(res.data.items); setError(null) })
+      .catch(err => setError(errorMessage(err)))
+      .finally(() => setLoading(false))
+  }
+  useEffect(load, [])
+
+  const rows = useMemo(() => items.map(w => ({
+    ...w,
+    kindLabel: translatePortalText(STAFF_KIND_LABEL[w.kind] ?? 'Staff'),
+    approval: APPROVAL_LABEL[w.status] ?? 'Pending',
+    login: w.hasLogin === false ? translatePortalText('No login yet') : translatePortalText('Has a login'),
+  })), [items])
+
+  const cfg: TableFiltersConfig<(typeof rows)[number]> = useMemo(() => ({
+    searchFields: (w) => [w.name, w.email ?? '', w.phone ?? '', w.providerName, w.location ?? '', w.role],
+    filters: [
+      { key: 'kind', label: translatePortalText('Vertical'), get: (w) => w.kindLabel },
+      { key: 'approval', label: translatePortalText('Approval'), get: (w) => translatePortalText(w.approval) },
+      { key: 'login', label: translatePortalText('Login'), get: (w) => w.login },
+      { key: 'added', label: translatePortalText('Added'), kind: 'dateRange', get: (w) => w.createdAt },
+    ],
+    sortOptions: [
+      { key: 'added', label: translatePortalText('Added'), get: (w) => w.createdAt, defaultDir: 'desc' },
+      { key: 'name', label: translatePortalText('Name'), get: (w) => w.name, defaultDir: 'asc' },
+      { key: 'business', label: translatePortalText('Works for'), get: (w) => w.providerName, defaultDir: 'asc' },
+    ],
+    defaultSort: 'added',
+  }), [])
+  const tf = useTableFilters(rows, cfg)
+
+  const counts = useMemo(() => (['fuel', 'maintenance', 'marina', 'boat'] as const).map(k => ({
+    kind: k, total: items.filter(w => w.kind === k).length, pending: items.filter(w => w.kind === k && w.status === 'pending').length,
+  })), [items])
+
+  const review = async (w: AdminWorkerApproval, decision: 'approved' | 'rejected') => {
+    setBusyId(w.id)
+    try { await reviewStaff(w, decision, load) } finally { setBusyId(null) }
+  }
+
+  return (
+    <>
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {counts.map((c, i) => (
+          <motion.button key={c.kind} type="button" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}
+            onClick={() => tf.setValue('kind', translatePortalText(STAFF_KIND_LABEL[c.kind]))}
+            className="card flex items-center gap-3 p-3.5 text-start transition hover:ring-2 hover:ring-emerald-200">
+            <span className="text-xl">{STAFF_KIND_ICON[c.kind]}</span>
+            <div className="min-w-0">
+              <p className="font-display text-lg font-extrabold text-deep-900"><Counter value={c.total} /></p>
+              <p className="truncate text-[10px] font-bold uppercase tracking-wide text-slate-400">{translatePortalText(STAFF_KIND_LABEL[c.kind])}</p>
+              {c.pending > 0 && <p className="text-[10px] font-bold text-amber-600">{translatePortalTemplate('{{count}} waiting', { count: formatPortalNumber(c.pending) })}</p>}
+            </div>
+          </motion.button>
+        ))}
+      </div>
+
+      <TableToolbar state={tf} config={cfg} rows={rows} noun={translatePortalText('staff')}
+        searchPlaceholder={translatePortalText('Search by name, email, phone or business…')} />
+
+      {error && (
+        <div className="card mb-4 !border-rose-200 !bg-rose-50 p-4 text-sm text-rose-600">
+          {translatePortalText('Could not load provider staff')}: {error}{' '}
+          <button className="font-bold underline" onClick={load}>{translatePortalText('Try again')}</button>
+        </div>
+      )}
+      {rows.length > 0 && tf.pagedRows.length === 0 && <NoFilterMatches noun={translatePortalText('staff')} onClear={tf.clear} />}
+
+      <div className="card overflow-hidden">
+        <div className="overflow-x-auto custom-scrollbar">
+          <div className="min-w-[1040px]">
+            <div className="grid grid-cols-[1.4fr_1fr_1.3fr_0.8fr_0.8fr_0.7fr_auto] items-center gap-3 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <span>{translatePortalText('Staff member')}</span><span>{translatePortalText('Role')}</span><span>{translatePortalText('Works for')}</span>
+              <span>{translatePortalText('Approval')}</span><span>{translatePortalText('Login')}</span><span>{translatePortalText('Added')}</span><span className="text-end">{translatePortalText('Actions')}</span>
+            </div>
+            {tf.pagedRows.map(w => (
+              <div key={`${w.kind}-${w.id}`} className="grid grid-cols-[1.4fr_1fr_1.3fr_0.8fr_0.8fr_0.7fr_auto] items-center gap-3 border-b border-slate-50 px-5 py-3 transition hover:bg-sand/70">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-sand text-base">{STAFF_KIND_ICON[w.kind]}</span>
+                  <div className="min-w-0">
+                    <p className="truncate text-[13px] font-extrabold text-deep-900"><bdi dir="auto">{w.name}</bdi></p>
+                    <p className="truncate text-[11px] text-slate-400">{[w.email, w.phone].filter(Boolean).join(' · ') || translatePortalText('No contact details')}</p>
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-slate-700">{plainLabel(w.role)}</p>
+                  <p className="truncate text-[11px] text-slate-400">{w.kindLabel}</p>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-slate-700"><bdi dir="auto">{w.providerName}</bdi></p>
+                  {w.location && <p className="truncate text-[11px] text-slate-400"><bdi dir="auto">{w.location}</bdi></p>}
+                </div>
+                <div className="min-w-0">
+                  <ABadge>{w.approval}</ABadge>
+                  {w.stage && STAGE_LABEL[w.stage] && <p className="mt-0.5 truncate text-[10px] text-slate-400">{translatePortalText(STAGE_LABEL[w.stage])}</p>}
+                </div>
+                <div className={`text-xs font-semibold ${w.hasLogin === false ? 'text-slate-400' : 'text-emerald-600'}`}>{w.login}</div>
+                <div className="whitespace-nowrap text-xs text-slate-500">{formatPortalDate(w.createdAt)}</div>
+                <div className="flex justify-end gap-1.5 whitespace-nowrap">
+                  {w.status === 'pending' && <>
+                    <button disabled={busyId === w.id} onClick={() => void review(w, 'approved')} className="grid h-8 w-8 place-items-center rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100 disabled:opacity-50" title={translatePortalText('Approve')}><Check size={13} /></button>
+                    <button disabled={busyId === w.id} onClick={() => void review(w, 'rejected')} className="grid h-8 w-8 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100 disabled:opacity-50" title={translatePortalText('Reject')}><X size={13} /></button>
+                  </>}
+                  <button onClick={() => nav(STAFF_PAGE[w.kind])} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText('Open this vertical’s staff page')}><Eye size={13} /></button>
+                </div>
+              </div>
+            ))}
+            {loading && rows.length === 0 && <div className="px-4 py-14 text-center text-sm text-slate-400">{translatePortalText('Loading provider staff…')}</div>}
+            {!loading && !error && rows.length === 0 && <div className="px-4 py-14 text-center text-sm text-slate-400">{translatePortalText('No provider staff yet. They appear here as soon as a provider adds someone.')}</div>}
+          </div>
+          <TablePagination state={tf} noun={translatePortalText('staff')} />
+        </div>
+      </div>
+    </>
+  )
+}
+
+/** Label / value pairs in the account drawer; empty values are left out. */
+function DetailList({ title, rows, action }: { title: string; rows: [string, React.ReactNode][]; action?: React.ReactNode }) {
+  const shown = rows.filter(([, v]) => v !== undefined && v !== null && v !== '')
+  if (!shown.length) return null
+  return (
+    <div className="rounded-2xl border border-slate-100 p-4">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText(title)}</p>
+        {action}
+      </div>
+      <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+        {shown.map(([k, v]) => (
+          <div key={k} className="min-w-0">
+            <dt className="text-[11px] text-slate-400">{translatePortalText(k)}</dt>
+            <dd className="truncate text-[13px] font-semibold text-deep-900">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
+function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => void }) {
   const [sel, setSel] = useState<any | null>(null)
   const [users, setUsers] = useState<any[]>([])
-  const [roleCounts, setRoleCounts] = useState<any[]>([])
+  const [roleCounts, setRoleCounts] = useState<RoleCount[]>([])
+  // There was no loading or error state: while loading, and after a failed
+  // load, the table rendered its header over nothing — no rows, no message.
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  /** Accounts on the platform matching the query — the list holds at most 500. */
+  const [total, setTotal] = useState(0)
+  const { user: me } = useAuth()
+  const myId = me ? String(me.id || me._id) : ''
+  const nav = useNavigate()
 
-  useEffect(() => {
-    adminPortalApi.users({ limit: 500, withStats: true })
+  /*
+    One loader for the first read and every refresh after an action. The
+    refresh used to skip the role tiles, so after blocking or unblocking they
+    still described the page as first loaded.
+  */
+  const load = () =>
+    adminPortalApi.users({ limit: 500, withStats: true, withDetails: true })
       .then(res => {
         const stats = res.data.stats || {}
-        setUsers(res.data.items.map(u => mapUser(u, stats[u.id || u._id])))
-        if (res.data.roleCounts) {
-          const mappedCounts = Object.entries(res.data.roleCounts).map(([k, v]) => ({
-            role: roleLabels[k] || k,
-            count: v as number,
-            icon: USER_ROLES.find(ur => ur.role === roleLabels[k])?.icon || '🧑‍💻'
-          })).sort((a, b) => b.count - a.count)
-          setRoleCounts(mappedCounts)
-        }
+        const details = res.data.details || {}
+        setUsers(res.data.items.map(u => mapUser(u, stats[u.id || u._id], details[u.id || u._id])))
+        setTotal(res.data.pagination?.total ?? res.data.items.length)
+        setError(null)
+        // Every role, in a fixed order — it showed the five largest, so fuel
+        // providers, marina staff, support agents and admins were never counted.
+        if (res.data.roleCounts) setRoleCounts(roleCountsFrom(res.data.roleCounts).filter(r => r.count > 0))
       })
-      .catch(err => toast(translatePortalText('Failed to load users'), 'warn'))
-  }, [])
+      .catch(err => setError(errorMessage(err)))
+      .finally(() => setLoading(false))
 
-  const reload = () =>
-    adminPortalApi.users({ limit: 500, withStats: true })
-      .then(res => {
-        const stats = res.data.stats || {}
-        setUsers(res.data.items.map(u => mapUser(u, stats[u.id || u._id])))
-      })
-      .catch(() => toast(translatePortalText('Failed to reload users'), 'warn'))
+  useEffect(() => { void load() }, [])
+
+  const reload = () => load()
 
   /**
    * Sends the account holder a real password-reset code.
@@ -174,28 +424,44 @@ function UsersPage() {
    * uses, and it emails the code to the address on the account — the admin never
    * sees it, which is the property that makes this safe to expose here.
    */
+  /*
+    The success toast said "Reset code emailed to X" — but the endpoint answers
+    the same way whether or not the email could be delivered (it is the public
+    login-screen endpoint, built not to reveal anything), so the console cannot
+    know it arrived. The copy now claims only what the server confirmed.
+  */
   const resetPassword = async (u: any) =>
     confirmAndRun({
-      title: `Send a password reset to ${u.name}?`,
-      body: `A reset code goes to ${u.email}. You will not see the code — only they can use it.`,
+      title: translatePortalTemplate('Send a password reset to {{name}}?', { name: u.name }),
+      body: translatePortalTemplate('A reset code goes to {{email}}. You will not see the code — only they can use it.', { email: u.email }),
       confirmLabel: 'Send reset',
       busyLabel: 'Sending…',
-      success: `Reset code emailed to ${u.email}`,
+      success: translatePortalTemplate('Reset requested. If the email can be delivered, {{email}} will get a code.', { email: u.email }),
       run: async () => { await authApi.forgotPassword(u.email) },
     })
 
   /** Block or unblock for real, via the `isActive` flag. */
   const toggleBlocked = async (u: any) => {
-    const blocking = u.status !== 'Blocked'
+    const blocking = u.isActive
+    // The server refuses it ("You cannot change your own account status");
+    // the button is disabled for your own row, and this is the backstop.
+    if (u.id === myId) { toast(translatePortalText('You cannot block your own account'), 'warn'); return }
+    if (u.deleted) { toast(translatePortalText('This account was deleted by its owner and cannot be changed'), 'warn'); return }
     return confirmAndRun({
-      title: blocking ? `Block ${u.name}?` : `Unblock ${u.name}?`,
+      title: blocking
+        ? translatePortalTemplate('Block {{name}}?', { name: u.name })
+        : translatePortalTemplate('Unblock {{name}}?', { name: u.name }),
       body: blocking
-        ? 'They will not be able to sign in until you unblock them.'
+        ? u.roleKey === 'admin' || u.roleKey === 'admin_team'
+          ? 'This is an admin account. They lose access to this console and cannot sign in until you unblock them.'
+          : 'They will not be able to sign in until you unblock them.'
         : 'They will be able to sign in again.',
       confirmLabel: blocking ? 'Block' : 'Unblock',
       busyLabel: blocking ? 'Blocking…' : 'Unblocking…',
       danger: blocking,
-      success: blocking ? `${u.name} blocked` : `${u.name} unblocked`,
+      success: blocking
+        ? translatePortalTemplate('{{name}} is blocked', { name: u.name })
+        : translatePortalTemplate('{{name}} is unblocked', { name: u.name }),
       run: async () => {
         await adminPortalApi.updateUser(u.id, { isActive: !blocking })
         await reload()
@@ -203,17 +469,27 @@ function UsersPage() {
     })
   }
 
-  /** Suspend via onboarding status — what the provider apps actually read. */
+  /*
+    Suspend via onboarding status — what the provider apps actually read.
+    Only providers: for a customer, worker or admin `onboarding.status` is
+    read by nothing, so "Suspend" reported success and changed nothing they
+    could feel (Customers says the same). Block is the action for them.
+  */
+  const canSuspend = (u: any) => PROVIDER_ROLE_KEYS.includes(u.roleKey) && u.id !== myId && !u.deleted
   const setSuspended = async (u: any, suspend: boolean) =>
     confirmAndRun({
-      title: suspend ? `Suspend ${u.name}?` : `Reinstate ${u.name}?`,
+      title: suspend
+        ? translatePortalTemplate('Suspend {{name}}?', { name: u.name })
+        : translatePortalTemplate('Reinstate {{name}}?', { name: u.name }),
       body: suspend
-        ? 'The account stays but is marked suspended. Existing bookings are unaffected.'
-        : 'The account returns to normal standing.',
+        ? 'The account is kept but marked as suspended. Bookings already made are not affected.'
+        : 'The account goes back to normal.',
       confirmLabel: suspend ? 'Suspend' : 'Reinstate',
       busyLabel: suspend ? 'Suspending…' : 'Reinstating…',
       danger: suspend,
-      success: suspend ? `${u.name} suspended` : `${u.name} reinstated`,
+      success: suspend
+        ? translatePortalTemplate('{{name}} is suspended', { name: u.name })
+        : translatePortalTemplate('{{name}} is reinstated', { name: u.name }),
       run: async () => {
         await adminPortalApi.updateUser(u.id, { onboardingStatus: suspend ? 'suspended' : 'approved' })
         setSel(null)
@@ -227,19 +503,21 @@ function UsersPage() {
    * was no way to ask "who joined this month" or "who spends the most".
    */
   const userCfg: TableFiltersConfig<any> = useMemo(() => ({
-    searchFields: (u) => [u.name, u.email, u.id, u.country],
+    searchFields: (u) => [u.name, u.email, u.id, u.country, u.phone, u.context],
     filters: [
       { key: 'role', label: translatePortalText('Role'), get: (u) => u.role },
       { key: 'status', label: translatePortalText('Status'), get: (u) => translatePortalText(u.status) },
+      { key: 'employer', label: translatePortalText('Works for'), get: (u) => u.employerName },
       { key: 'joined', label: translatePortalText('Joined'), kind: 'dateRange', get: (u) => u.joinedAt },
+      { key: 'lastActive', label: translatePortalText('Last active'), kind: 'dateRange', get: (u) => u.lastActiveAt },
       { key: 'lastOrder', label: translatePortalText('Last order'), kind: 'dateRange', get: (u) => u.lastOrderAt },
       {
         key: 'spend',
-        label: translatePortalText('Has spent'),
+        label: translatePortalText('Spending'),
         options: [
           { value: 'any', label: translatePortalText('Has ordered') },
           { value: 'none', label: translatePortalText('Never ordered') },
-          { value: 'over1000', label: translatePortalText('Over 1,000') },
+          { value: 'over1000', label: translatePortalTemplate('Spent over {{amount}}', { amount: money(1000) }) },
         ],
         get: (u) => String(u.spend),
         match: (u, v) => v === 'none' ? u.spend <= 0 : v === 'over1000' ? u.spend > 1000 : u.spend > 0,
@@ -247,7 +525,8 @@ function UsersPage() {
     ],
     sortOptions: [
       { key: 'joined', label: translatePortalText('Joined'), get: (u) => u.joinedAt, defaultDir: 'desc' },
-      { key: 'spend', label: translatePortalText('Lifetime spend'), get: (u) => u.spend, defaultDir: 'desc' },
+      { key: 'lastActive', label: translatePortalText('Last active'), get: (u) => u.lastActiveAt ?? '', defaultDir: 'desc' },
+      { key: 'spend', label: translatePortalText('Total spent'), get: (u) => u.spend, defaultDir: 'desc' },
       { key: 'bookings', label: translatePortalText('Bookings'), get: (u) => u.bookings, defaultDir: 'desc' },
       { key: 'name', label: translatePortalText('Name'), get: (u) => u.name, defaultDir: 'asc' },
     ],
@@ -255,62 +534,99 @@ function UsersPage() {
   }), [])
   const tf = useTableFilters(users, userCfg)
   const list = tf.pagedRows
+  const activeRole = tf.values.role ?? ''
+
+  const d = (sel?.details ?? {}) as AdminAccountDetails
   return (
     <PageWrap>
       <AdminHeader
         title={translatePortalText('User Management')}
-        sub={translatePortalText('Master account directory — every role across the platform: customers, owners, providers, vendors & staff')}
+        sub={translatePortalText('Every account on BoatPro — customers, providers, their staff and the BoatPro team.')}
         icon={<Users className="text-emerald-500" />}
-        actions={
+        actions={tab === 'accounts' ?
           <button
             className="btn-ghost"
             onClick={() => {
               if (tf.filtered.length === 0) { toast(translatePortalText('Nothing to export'), 'warn'); return }
               downloadCsv(`users-${new Date().toISOString().slice(0, 10)}.csv`, [
-                ['Name', 'Email', 'Role', 'Status', 'Country', 'Joined', 'Bookings', 'Lifetime spend', 'Last order'],
+                ['Name', 'Email', 'Phone', 'Role', 'Works for / department', 'Status', 'Location', 'Joined', 'Last active', 'Bookings', 'Lifetime spend', 'Last order'],
                 ...tf.filtered.map(u => [
-                  u.name, u.email, u.role, u.status, u.country, u.joined,
+                  u.name, u.email, u.phone, u.role, u.context, u.status, u.country, u.joined,
+                  u.lastActiveAt ? new Date(u.lastActiveAt).toISOString().slice(0, 10) : '',
                   u.bookings, u.spend, u.lastOrderAt ? new Date(u.lastOrderAt).toISOString().slice(0, 10) : '',
                 ]),
               ])
-              toast(translatePortalText(`Exported ${tf.filtered.length} user${tf.filtered.length === 1 ? '' : 's'}`))
+              toast(translatePortalTemplate('Accounts exported: {{count}}', { count: formatPortalNumber(tf.filtered.length) }))
             }}
           >
             <Download size={15} /> {translatePortalText('Export')}
-          </button>
+          </button> : undefined
         } />
 
-      <WorkerApprovalQueue />
+      <WorkerApprovalQueue onChange={reload} />
 
-      {/* role population strip */}
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
-        {roleCounts.slice(0, 5).map((r, i) => (
-          <motion.div key={r.role} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }} className="card p-3.5 flex items-center gap-3">
-            <span className="text-xl">{r.icon}</span>
-            <div><p className="font-display text-lg font-extrabold text-deep-900"><Counter value={r.count} /></p><p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{translatePortalText(r.role)}</p></div>
-          </motion.div>
+      <div className="mb-5 inline-flex rounded-xl bg-slate-100 p-1">
+        {([['accounts', 'All accounts'], ['staff', 'Provider staff'], ['passwords', 'Passwords']] as const).map(([key, label]) => (
+          <button key={key} type="button" onClick={() => setTab(key)}
+            className={`rounded-lg px-4 py-1.5 text-sm font-bold transition ${tab === key ? 'bg-white text-deep-900 shadow-sm' : 'text-slate-500 hover:text-deep-800'}`}>
+            {translatePortalText(label)}
+          </button>
         ))}
+      </div>
+
+      {tab === 'passwords' ? <PasswordManager /> : tab === 'staff' ? <StaffDirectory /> : <>
+      {/* Every role on the platform — click one to list just those accounts. */}
+      <div className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        {roleCounts.map((r, i) => {
+          const label = translatePortalText(r.meta.label)
+          const on = activeRole === label
+          return (
+            <motion.button key={r.key} type="button" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
+              onClick={() => tf.setValue('role', on ? '' : label)}
+              className={`card flex items-center gap-2.5 p-3 text-start transition ${on ? 'ring-2 ring-emerald-400' : 'hover:ring-2 hover:ring-emerald-200'}`}>
+              <span className="text-lg">{r.meta.icon}</span>
+              <div className="min-w-0">
+                <p className="font-display text-base font-extrabold leading-tight text-deep-900"><Counter value={r.count} /></p>
+                <p className="truncate text-[10px] font-bold uppercase tracking-wide text-slate-400" title={translatePortalText(r.meta.plural)}>{translatePortalText(r.meta.plural)}</p>
+              </div>
+            </motion.button>
+          )
+        })}
       </div>
 
       <TableToolbar
         state={tf}
         config={userCfg}
         rows={users}
-        noun={translatePortalText('users')}
-        searchPlaceholder={translatePortalText('Search name, email, ID…')}
+        noun={translatePortalText('accounts')}
+        searchPlaceholder={translatePortalText('Search by name, email, phone, business or account ID…')}
       />
 
-      {users.length > 0 && list.length === 0 && <NoFilterMatches noun={translatePortalText('users')} onClear={tf.clear} />}
+      {error && (
+        <div className="card mb-4 !border-rose-200 !bg-rose-50 p-4 text-sm text-rose-600">
+          {translatePortalText('Could not load the accounts')}: {error}{' '}
+          <button className="font-bold underline" onClick={() => { setLoading(true); void load() }}>{translatePortalText('Try again')}</button>
+        </div>
+      )}
+      {/* Search and filters run in the browser over what was loaded, so an
+          account past the newest 500 could not be found and nothing said so. */}
+      {total > users.length && (
+        <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
+          {translatePortalTemplate('Showing the newest {{shown}} of {{total}} accounts. Search and filters only look at these.', { shown: formatPortalNumber(users.length), total: formatPortalNumber(total) })}
+        </p>
+      )}
+
+      {users.length > 0 && list.length === 0 && <NoFilterMatches noun={translatePortalText('accounts')} onClear={tf.clear} />}
 
       <div className="card overflow-hidden">
         <div className="overflow-x-auto custom-scrollbar">
-          <div className="min-w-[960px]">
-            <div className="grid grid-cols-[1.6fr_1fr_0.9fr_0.9fr_0.9fr_auto] items-center gap-3 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              <span>{translatePortalText('User')}</span><span>{translatePortalText('Role')}</span><span>{translatePortalText('Status')}</span><span>{translatePortalText('Last order')}</span><span>{translatePortalText('Spend')}</span><span className="text-right">{translatePortalText('Actions')}</span>
+          <div className="min-w-[1060px]">
+            <div className="grid grid-cols-[1.5fr_1.2fr_0.8fr_0.8fr_0.8fr_0.8fr_auto] items-center gap-3 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <span>{translatePortalText('Account')}</span><span>{translatePortalText('Role')}</span><span>{translatePortalText('Status')}</span><span>{translatePortalText('Last active')}</span><span>{translatePortalText('Last order')}</span><span>{translatePortalText('Total spent')}</span><span className="text-right">{translatePortalText('Actions')}</span>
             </div>
             {list.map((u, i) => (
               <motion.div key={u.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
-                className="grid grid-cols-[1.6fr_1fr_0.9fr_0.9fr_0.9fr_auto] items-center gap-3 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70">
+                className="grid grid-cols-[1.5fr_1.2fr_0.8fr_0.8fr_0.8fr_0.8fr_auto] items-center gap-3 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70">
                 <div className="flex items-center gap-3 min-w-0">
                   <img src={u.avatar} className="h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-white shadow-soft" />
                   <div className="min-w-0">
@@ -318,49 +634,134 @@ function UsersPage() {
                     <p className="truncate text-[11px] text-slate-400">{u.email} · {u.country}</p>
                   </div>
                 </div>
-                <div className="text-xs font-semibold text-slate-600 truncate">{translatePortalText(u.role)}</div>
-                <div className="whitespace-nowrap"><ABadge dot={u.status === 'Active'}>{translatePortalText(u.status)}</ABadge></div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-slate-600"><span className="me-1">{u.roleIcon}</span>{u.role}</p>
+                  {u.context && <p className="truncate text-[11px] text-slate-400" title={u.context}><bdi dir="auto">{u.context}</bdi></p>}
+                </div>
+                <div className="whitespace-nowrap">
+                  <ABadge dot={u.status === 'Active'}>{u.status}</ABadge>
+                  {u.deletedAt && <p className="mt-0.5 text-[10.5px] text-slate-400">{formatPortalDate(u.deletedAt)}</p>}
+                </div>
+                <div className="text-xs text-slate-500 whitespace-nowrap">{u.lastActiveAt ? formatPortalDate(u.lastActiveAt) : '—'}</div>
                 <div className="text-xs text-slate-500 whitespace-nowrap">{u.lastOrderAt ? formatPortalDate(u.lastOrderAt) : '—'}</div>
                 <div className="text-[13px] font-extrabold text-deep-900 whitespace-nowrap">{u.spend > 0 ? money(u.spend) : '—'}</div>
                 <div className="flex justify-end gap-1.5 whitespace-nowrap">
-                  <button onClick={() => setSel(u)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText('View')}><Eye size={13} /></button>
-                  <button onClick={() => void resetPassword(u)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText('Send password reset')}><KeyRound size={13} /></button>
-                  <button onClick={() => void toggleBlocked(u)} className="grid h-8 w-8 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={u.status === 'Blocked' ? translatePortalText('Unblock') : translatePortalText('Block')}><Ban size={13} /></button>
+                  <button onClick={() => setSel(u)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText('View account')}><Eye size={13} /></button>
+                  <button onClick={() => void resetPassword(u)} disabled={u.deleted} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40" title={translatePortalText(u.deleted ? 'Deleted account — no password to reset' : 'Send password reset')}><KeyRound size={13} /></button>
+                  {/* Unblock looked identical to Block — same red ban icon. */}
+                  <button onClick={() => void toggleBlocked(u)} disabled={u.id === myId || u.deleted}
+                    className={`grid h-8 w-8 place-items-center rounded-lg disabled:cursor-not-allowed disabled:opacity-40 ${!u.isActive ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100' : 'bg-rose-50 text-rose-500 hover:bg-rose-100'}`}
+                    title={u.id === myId ? translatePortalText('You cannot block your own account') : u.deleted ? translatePortalText('Deleted by its owner — cannot be reactivated') : !u.isActive ? translatePortalText('Unblock — let them sign in again') : translatePortalText('Block — stop them signing in')}>
+                    {!u.isActive ? <Check size={13} /> : <Ban size={13} />}
+                  </button>
                 </div>
               </motion.div>
             ))}
+            {loading && users.length === 0 && <div className="px-4 py-14 text-center text-sm text-slate-400">{translatePortalText('Loading users…')}</div>}
+            {!loading && !error && users.length === 0 && <div className="px-4 py-14 text-center text-sm text-slate-400">{translatePortalText('No accounts yet. They appear here as soon as people sign up.')}</div>}
           </div>
-          <TablePagination state={tf} noun={translatePortalText('users')} />
+          <TablePagination state={tf} noun={translatePortalText('accounts')} />
         </div>
       </div>
+      </>}
 
-      <Modal open={!!sel} onClose={() => setSel(null)} title={sel ? `👤 ${sel.name}` : ''} wide>
+      <Modal open={!!sel} onClose={() => setSel(null)} title={sel ? `${sel.roleIcon} ${sel.name}` : ''} wide>
         {sel && (
           <div className="space-y-4">
             <div className="flex items-center gap-4">
               <img src={sel.avatar} className="h-16 w-16 rounded-2xl object-cover" />
               <div className="min-w-0 flex-1">
                 <p className="flex items-center gap-2 font-display text-lg font-extrabold text-deep-900">{sel.name}{sel.verified && <BadgeCheck size={16} className="text-emerald-500" />}</p>
-                <p className="text-xs text-slate-400">{sel.email} · {sel.id} · {translatePortalText('joined')} {sel.joined}</p>
+                <p className="text-xs text-slate-400">{sel.role}{sel.context ? ` · ${sel.context}` : ''}</p>
+                <p className="text-xs text-slate-400">{sel.email} · {translatePortalTemplate('Account ID: {{id}}', { id: sel.id })} · {translatePortalTemplate('Joined {{date}}', { date: sel.joined })}</p>
                 <div className="mt-1.5 flex gap-1.5">{sel.tags.map((t: string) => <span key={t} className="chip bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 !text-[10px]">{translatePortalText(t)}</span>)}</div>
               </div>
-              <ABadge dot>{translatePortalText(sel.status)}</ABadge>
+              <ABadge dot={sel.status === 'Active'}>{sel.status}</ABadge>
             </div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
                 [translatePortalText('Bookings'), sel.bookings ? formatPortalNumber(sel.bookings) : '—'],
-                [translatePortalText('Lifetime spend'), sel.spend ? money(sel.spend) : '—'],
+                [translatePortalText('Total spent'), sel.spend ? money(sel.spend) : '—'],
                 [translatePortalText('Joined'), sel.joined],
                 [translatePortalText('Last order'), sel.lastOrderAt ? formatPortalDate(sel.lastOrderAt) : '—']
               ].map(([l, v]) => (
                 <div key={l} className="rounded-xl bg-sand p-3 text-center"><p className="text-[10px] font-bold uppercase text-slate-400">{l}</p><p className="font-display text-base font-extrabold text-deep-900">{v}</p></div>
               ))}
             </div>
-            <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
+
+            <DetailList title="Contact" rows={[
+              ['Email', sel.email],
+              ['Phone', sel.phone ? <bdi dir="ltr">{sel.phone}</bdi> : ''],
+              ['Location', sel.country !== '—' ? sel.country : ''],
+              ['Last active', sel.lastActiveAt ? formatPortalDate(sel.lastActiveAt) : translatePortalText('Not signed in recently')],
+              ['Login', sel.isActive ? translatePortalText('Can sign in') : translatePortalText('Cannot sign in')],
+              ['Deleted', sel.deletedAt ? translatePortalTemplate('By the account owner on {{date}}. Records are kept; the account cannot be reactivated.', { date: formatPortalDate(sel.deletedAt) }) : ''],
+            ]} />
+
+            {d.employment && (
+              <DetailList title="Works for" rows={[
+                ['Business', <bdi dir="auto">{d.employment.employerName}</bdi>],
+                ['Vertical', translatePortalText(STAFF_KIND_LABEL[d.employment.kind] ?? 'Staff')],
+                ['Job', d.employment.staffRole ? plainLabel(d.employment.staffRole) : ''],
+                ['Workplace', d.employment.workplace ? <bdi dir="auto">{d.employment.workplace}</bdi> : ''],
+                ['BoatPro approval', translatePortalText(APPROVAL_LABEL[d.employment.approvalStatus] ?? d.employment.approvalStatus)],
+                ['Staff status', d.employment.staffStatus ? STAGE_LABEL[d.employment.staffStatus] ? translatePortalText(STAGE_LABEL[d.employment.staffStatus]) : plainLabel(d.employment.staffStatus) : ''],
+                ['Reason declined', d.employment.rejectionReason ?? ''],
+              ]} action={
+                <button className="text-xs font-bold text-emerald-600 hover:underline" onClick={() => { setSel(null); nav(STAFF_PAGE[d.employment!.kind]) }}>{translatePortalText('Open staff page')}</button>
+              } />
+            )}
+
+            {d.business && (
+              <DetailList title="Business" rows={[
+                ['Business name', d.business.name ? <bdi dir="auto">{d.business.name}</bdi> : ''],
+                ['City', d.business.city ?? ''],
+                ['Approval', d.business.onboardingStatus ? plainLabel(d.business.onboardingStatus) : ''],
+                ['Billing', d.business.billingModel ? translatePortalText(d.business.billingModel === 'subscription' ? 'Subscription' : 'Commission') : ''],
+                ['Commission rate', typeof d.business.commissionRate === 'number' ? formatPortalPercent(d.business.commissionRate) : ''],
+                ['Provider type', d.business.providerKind === 'scuba_diver' ? translatePortalText('Scuba diving') : ''],
+              ]} action={
+                PROVIDER_PANEL[sel.roleKey]
+                  ? <button className="text-xs font-bold text-emerald-600 hover:underline" onClick={() => { setSel(null); nav(PROVIDER_PANEL[sel.roleKey]) }}>{translatePortalText('Open provider directory')}</button>
+                  : undefined
+              } />
+            )}
+
+            {d.adminTeam && (
+              <DetailList title="BoatPro team" rows={[
+                ['Access', translatePortalText(d.adminTeam.scope === 'owner' ? 'Owner — every page' : 'Team member — chosen pages')],
+                ['Department', d.adminTeam.department ?? ''],
+                ['Job title', d.adminTeam.title ?? ''],
+                ['Pages', d.adminTeam.scope === 'team' ? formatPortalNumber(d.adminTeam.pages) : ''],
+                ['Team status', d.adminTeam.status ? plainLabel(d.adminTeam.status) : ''],
+              ]} action={
+                d.adminTeam.scope === 'team'
+                  ? <button className="text-xs font-bold text-emerald-600 hover:underline" onClick={() => { setSel(null); nav('/admin/team') }}>{translatePortalText('Manage access')}</button>
+                  : undefined
+              } />
+            )}
+
+            {d.supportAgent && (
+              <DetailList title="Support agent" rows={[
+                ['Agent status', plainLabel(d.supportAgent.status)],
+                ['Taking cases', translatePortalText(d.supportAgent.available ? 'Yes' : 'No')],
+                ['Case limit', formatPortalNumber(d.supportAgent.capacity)],
+                ['Help desks', d.supportAgent.desks.map(desk => plainLabel(desk)).join(', ')],
+              ]} action={
+                <button className="text-xs font-bold text-emerald-600 hover:underline" onClick={() => { setSel(null); nav('/admin/support-agents') }}>{translatePortalText('Open support agents')}</button>
+              } />
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
+              {!canSuspend(sel) && (
+                <p className="me-auto text-[11px] text-slate-400">
+                  {translatePortalText(sel.id === myId ? 'This is your own account.' : sel.deleted ? 'This account was deleted by its owner and cannot be changed.' : 'Only provider accounts can be suspended. To stop this person signing in, use Block in the list.')}
+                </p>
+              )}
               {sel.status === 'Suspended' ? (
-                <button className="btn-admin" onClick={() => void setSuspended(sel, false)}>{translatePortalText('Reinstate')}</button>
+                <button className="btn-admin disabled:opacity-50" disabled={!canSuspend(sel)} onClick={() => void setSuspended(sel, false)}>{translatePortalText('Reinstate')}</button>
               ) : (
-                <button className="btn-ghost !text-amber-600" onClick={() => void setSuspended(sel, true)}>{translatePortalText('Suspend')}</button>
+                <button className="btn-ghost !text-amber-600 disabled:opacity-50" disabled={!canSuspend(sel)} onClick={() => void setSuspended(sel, true)}>{translatePortalText('Suspend')}</button>
               )}
             </div>
           </div>
@@ -368,6 +769,12 @@ function UsersPage() {
       </Modal>
     </PageWrap>
   )
+}
+
+/** Each provider role's directory, for the account drawer's shortcut. */
+const PROVIDER_PANEL: Record<string, string> = {
+  boat_provider: '/admin/boat/providers', marina_provider: '/admin/marina/providers',
+  fuel_provider: '/admin/fuel/providers', maintenance_provider: '/admin/maintenance/providers',
 }
 
 // ══════════ PROVIDERS & VENDORS (§3, §4) ══════════
@@ -386,7 +793,7 @@ function ProvidersPage() {
   const loadVendors = () => {
     adminPortalApi.vendors({ limit: 200 })
       .then(res => setVendors(res.data.items.map(mapVendor)))
-      .catch(() => toast(translatePortalText('Failed to load vendors'), 'warn'))
+      .catch(() => toast(translatePortalText('Could not load the vendors. Please refresh the page.'), 'warn'))
   }
 
   /**
@@ -406,23 +813,24 @@ function ProvidersPage() {
         const provUsers = res.data.items.filter(u => u.role.endsWith('_provider'))
         setProviders(provUsers.map((u): any => ({
           id: u.id || u._id,
-          name: u.business?.businessName || u.name,
+          name: businessNameOf(u.business) || u.name,
           kind: u.role === 'marina_provider' ? 'Marina' : u.role === 'boat_provider' ? 'Boat' : u.role === 'fuel_provider' ? 'Fuel' : 'Maintenance',
           icon: u.role === 'marina_provider' ? '⚓' : u.role === 'boat_provider' ? '⛵' : u.role === 'fuel_provider' ? '⛽' : '🔧',
           owner: u.name,
-          email: u.email,
-          avatar: u.avatar || avatar(1),
-          status: !u.isActive ? 'Blocked' : u.onboarding?.status === 'suspended' ? 'Suspended' : u.onboarding?.status === 'pending' ? 'Pending' : u.onboarding?.status === 'approved' ? 'Live' : 'Pending',
+          email: u.deletedIdentity?.email || u.email,
+          avatar: fileUrl(u.avatar) || avatar(1),
+          deletedAt: u.deletedAt ?? null,
+          status: u.deletedAt ? 'Deleted by user' : !u.isActive ? 'Blocked' : u.onboarding?.status === 'suspended' ? 'Suspended' : u.onboarding?.status === 'pending' ? 'Pending' : u.onboarding?.status === 'approved' ? 'Live' : 'Pending',
           verified: u.onboarding?.status === 'approved',
           joinedAt: u.createdAt || '',
           joined: u.createdAt ? formatPortalDate(new Date(u.createdAt)) : '—',
           image: listingPhoto(
-            u.business?.businessName || u.name,
+            businessNameOf(u.business) || u.name,
             u.role === 'marina_provider' ? 'marina' : u.role === 'boat_provider' ? 'boat' : u.role === 'maintenance_provider' ? 'workshop' : 'fuel'
           )
         })))
       })
-      .catch(() => toast(translatePortalText('Failed to load providers'), 'warn'))
+      .catch(() => toast(translatePortalText('Could not load the providers. Please refresh the page.'), 'warn'))
 
   useEffect(() => {
     void reloadProviders()
@@ -446,10 +854,10 @@ function ProvidersPage() {
     action: 'approve' | 'reject' | 'suspend' | 'reinstate'
   ) => {
     const copy = {
-      approve: { title: `Approve ${prov.name}?`, body: 'They can start trading immediately.', label: 'Approve', done: `${prov.name} approved — now live`, danger: false },
-      reject: { title: `Decline ${prov.name}?`, body: 'They will not be able to trade. You can approve them later.', label: 'Decline', done: `${prov.name} — application declined`, danger: true },
-      suspend: { title: `Suspend ${prov.name}?`, body: 'New business stops. Bookings customers already paid for are unaffected.', label: 'Suspend', done: `${prov.name} suspended`, danger: true },
-      reinstate: { title: `Reinstate ${prov.name}?`, body: 'They can trade again.', label: 'Reinstate', done: `${prov.name} reinstated`, danger: false },
+      approve: { title: translatePortalTemplate('Approve {{name}}?', { name: prov.name }), body: 'They can start taking bookings straight away.', label: 'Approve', done: translatePortalTemplate('{{name}} is approved and now live', { name: prov.name }), danger: false },
+      reject: { title: translatePortalTemplate('Decline {{name}}?', { name: prov.name }), body: 'They will not be able to take bookings. You can still approve them later.', label: 'Decline', done: translatePortalTemplate('The application from {{name}} was declined', { name: prov.name }), danger: true },
+      suspend: { title: translatePortalTemplate('Suspend {{name}}?', { name: prov.name }), body: 'They cannot take new bookings. Bookings customers already paid for go ahead as normal.', label: 'Suspend', done: translatePortalTemplate('{{name}} is suspended', { name: prov.name }), danger: true },
+      reinstate: { title: translatePortalTemplate('Reinstate {{name}}?', { name: prov.name }), body: 'They can take bookings again.', label: 'Reinstate', done: translatePortalTemplate('{{name}} is reinstated', { name: prov.name }), danger: false },
     }[action]
     const onboardingStatus =
       action === 'approve' || action === 'reinstate' ? 'approved' : action === 'suspend' ? 'suspended' : 'rejected'
@@ -470,26 +878,31 @@ function ProvidersPage() {
 
   const setVendorStatus = (v: UiVendor, status: 'approved' | 'suspended') => {
     adminPortalApi.updateVendor(v.id, { status })
-      .then(() => { toast(translatePortalText(`${v.name} ${status === 'approved' ? 'approved' : 'rejected'}`), status === 'approved' ? 'success' : 'warn'); loadVendors() })
-      .catch(() => toast(translatePortalText('Could not update vendor'), 'warn'))
+      .then(() => {
+        const done = status === 'approved'
+          ? (v.status === 'Suspended' ? '{{name}} is reinstated' : '{{name}} is approved')
+          : (v.status === 'Pending' ? '{{name}} was rejected' : '{{name}} is suspended')
+        toast(translatePortalTemplate(done, { name: v.name }), status === 'approved' ? 'success' : 'warn'); loadVendors()
+      })
+      .catch(() => toast(translatePortalText('Could not update the vendor. Please try again.'), 'warn'))
   }
   const removeVendor = (v: UiVendor) => {
     adminPortalApi.removeVendor(v.id)
-      .then(() => { toast(translatePortalText(`${v.name} removed`), 'warn'); setVendors(list => list.filter(x => x.id !== v.id)) })
-      .catch(() => toast(translatePortalText('Could not delete vendor'), 'warn'))
+      .then(() => { toast(translatePortalTemplate('{{name}} was removed', { name: v.name }), 'warn'); setVendors(list => list.filter(x => x.id !== v.id)) })
+      .catch(() => toast(translatePortalText('Could not remove the vendor. Please try again.'), 'warn'))
   }
   const submitVendor = () => {
-    if (!vName.trim()) { toast(translatePortalText('Vendor name is required'), 'warn'); return }
+    if (!vName.trim()) { toast(translatePortalText('Enter the vendor name.'), 'warn'); return }
     adminPortalApi.createVendor({ name: vName.trim(), category: vCategory as any, commissionPct: Number(vCommission) || 0, branches: Number(vBranches) || 1 })
       .then(() => { toast(translatePortalText('Vendor added')); setAddVendor(false); setVName(''); setVCommission('15'); setVBranches('1'); loadVendors() })
-      .catch(() => toast(translatePortalText('Could not add vendor'), 'warn'))
+      .catch(() => toast(translatePortalText('Could not add the vendor. Please try again.'), 'warn'))
   }
 
   return (
     <PageWrap>
       <AdminHeader
         title={translatePortalText('Providers & Vendors')}
-        sub={translatePortalText('Approve, verify, suspend and monitor every business on the platform')}
+        sub={translatePortalText('Approve new businesses, and suspend or reinstate the ones already on BoatPro.')}
         icon={<BadgeCheck className="text-emerald-500" />}
         actions={tab === 'Vendors'
           ? <button className="btn-admin" onClick={() => setAddVendor(true)}><Plus size={15} /> {translatePortalText('Add vendor')}</button>
@@ -517,7 +930,7 @@ function ProvidersPage() {
                 <div className="absolute inset-0 bg-gradient-to-t from-deep-950/80 via-deep-950/20 to-transparent" />
                 <div className="absolute bottom-2 start-3 flex items-center gap-2 text-white">
                   <span className="text-lg">{p.icon}</span>
-                  <div><p className="font-display text-[15px] font-extrabold leading-tight">{p.name}</p><p className="text-[10px] text-white/70">{translatePortalText(p.kind)} {translatePortalText('provider')} · {translatePortalText('since')} {p.joined}</p></div>
+                  <div><p className="font-display text-[15px] font-extrabold leading-tight">{p.name}</p><p className="text-[10px] text-white/70">{translatePortalTemplate('{{kind}} provider · joined {{date}}', { kind: translatePortalText(p.kind), date: p.joined })}</p></div>
                 </div>
                 <span className="absolute end-2 top-2"><ABadge dot={p.status === 'Live'}>{translatePortalText(p.status)}</ABadge></span>
               </div>
@@ -529,14 +942,16 @@ function ProvidersPage() {
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-2 text-center">
                   <div className="rounded-xl bg-sand py-2"><p className="font-display text-sm font-extrabold text-deep-900">{p.joined}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText('Joined')}</p></div>
-                  <div className="rounded-xl bg-sand py-2"><p className="font-display text-sm font-extrabold text-deep-900">{translatePortalText(p.status)}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText('Standing')}</p></div>
+                  <div className="rounded-xl bg-sand py-2"><p className="font-display text-sm font-extrabold text-deep-900">{translatePortalText(p.status)}</p><p className="text-[9px] font-bold uppercase text-slate-400">{translatePortalText('Account status')}</p></div>
                 </div>
                 <div className="mt-3 flex gap-1.5 border-t border-slate-100 pt-3">
-                  {p.status === 'Pending' ? (<>
+                  {p.deletedAt ? (
+                    <p className="flex-1 py-1.5 text-center text-[11px] text-slate-400">{translatePortalTemplate('Deleted by its owner on {{date}}', { date: formatPortalDate(p.deletedAt) })}</p>
+                  ) : p.status === 'Pending' ? (<>
                     <button onClick={() => void decideProvider(p, 'approve')} className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px]"><Check size={12} /> {translatePortalText('Approve')}</button>
                     <button onClick={() => void decideProvider(p, 'reject')} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px] !text-rose-500"><X size={12} /> {translatePortalText('Reject')}</button>
                   </>) : p.status === 'Suspended' ? (
-                    <button onClick={() => void decideProvider(p, 'reinstate')} className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px]">{translatePortalText('Activate')}</button>
+                    <button onClick={() => void decideProvider(p, 'reinstate')} className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px]">{translatePortalText('Reinstate')}</button>
                   ) : (
                     <button onClick={() => void decideProvider(p, 'suspend')} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px] !text-amber-600">{translatePortalText('Suspend')}</button>
                   )}
@@ -550,19 +965,19 @@ function ProvidersPage() {
           <div className="overflow-x-auto custom-scrollbar">
             <div className="min-w-[960px]">
               <div className="grid grid-cols-[1.6fr_1fr_0.9fr_1fr_0.7fr_160px] items-center gap-3 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                <span>{translatePortalText('Vendor')}</span><span>{translatePortalText('Category')}</span><span>{translatePortalText('Status')}</span><span>{translatePortalText('Revenue · comm.')}</span><span>{translatePortalText('Docs')}</span><span className="text-right">{translatePortalText('Actions')}</span>
+                <span>{translatePortalText('Vendor')}</span><span>{translatePortalText('Category')}</span><span>{translatePortalText('Status')}</span><span>{translatePortalText('Revenue · commission')}</span><span>{translatePortalText('Documents')}</span><span className="text-right">{translatePortalText('Actions')}</span>
               </div>
               {vendors.map((v, i) => (
                 <motion.div key={v.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}
                   className="grid grid-cols-[1.6fr_1fr_0.9fr_1fr_0.7fr_160px] items-center gap-3 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-lg">{v.icon}</span>
-                    <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{v.name}</p><p className="truncate text-[11px] text-slate-400">{formatPortalNumber(v.branches)} {translatePortalText('Branches')} · <Stars n={v.rating} size={10} /></p></div>
+                    <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{v.name}</p><p className="truncate text-[11px] text-slate-400">{translatePortalTemplate('Branches: {{count}}', { count: formatPortalNumber(v.branches) })} · <Stars n={v.rating} size={10} /></p></div>
                   </div>
                   <div className="text-xs font-semibold text-slate-600 truncate">{translatePortalText(v.category)}</div>
                   <div className="whitespace-nowrap"><ABadge dot={v.status === 'Approved'}>{translatePortalText(v.status)}</ABadge></div>
                   <div className="text-xs whitespace-nowrap"><b className="text-deep-900">{v.revenue ? money(v.revenue) : '—'}</b> <span className="text-slate-400">· {formatPortalPercent(v.commission)}</span></div>
-                  <div className="whitespace-nowrap"><ABadge>{translatePortalText(v.docs)}</ABadge></div>
+                  <div className="whitespace-nowrap"><ABadge>{translatePortalText(v.docs === 'Complete' ? 'Documents complete' : 'Documents missing')}</ABadge></div>
                   <div className="flex justify-end gap-1.5 whitespace-nowrap">
                     {v.status === 'Pending' ? (<>
                       <button onClick={() => setVendorStatus(v, 'approved')} className="btn-admin !py-1.5 !px-2.5 !text-[11px]">{translatePortalText('Approve')}</button>
@@ -571,7 +986,7 @@ function ProvidersPage() {
                       {v.status === 'Suspended'
                         ? <button onClick={() => setVendorStatus(v, 'approved')} className="btn-admin !py-1.5 !px-2.5 !text-[11px]">{translatePortalText('Reinstate')}</button>
                         : <button onClick={() => setVendorStatus(v, 'suspended')} className="btn-ghost !py-1.5 !px-2.5 !text-[11px] !text-amber-600">{translatePortalText('Suspend')}</button>}
-                      <button onClick={() => removeVendor(v)} className="grid h-7 w-7 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={translatePortalText('Delete')}><Trash2 size={12} /></button>
+                      <button onClick={() => removeVendor(v)} className="grid h-7 w-7 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={translatePortalText('Remove vendor')}><Trash2 size={12} /></button>
                     </>)}
                   </div>
                 </motion.div>
@@ -591,7 +1006,7 @@ function ProvidersPage() {
                 {Object.entries(vendorCategoryLabels).map(([k, l]) => <option key={k} value={k}>{translatePortalText(l)}</option>)}
               </select>
             </div>
-            <div><label className="label">{translatePortalText('Commission %')}</label><input type="number" className="input" value={vCommission} onChange={e => setVCommission(e.target.value)} /></div>
+            <div><label className="label">{translatePortalText('BoatPro commission (%)')}</label><input type="number" className="input" value={vCommission} onChange={e => setVCommission(e.target.value)} /></div>
           </div>
           <div><label className="label">{translatePortalText('Branches')}</label><input type="number" min={1} className="input" value={vBranches} onChange={e => setVBranches(e.target.value)} /></div>
           <div className="flex justify-end gap-2">
@@ -608,10 +1023,10 @@ function ProvidersPage() {
 // Reused by the global Users panel AND each provider vertical's own KYC page.
 export function KycStatCards({ items }: { items: KycItem[] }) {
   const stats: [string, number, string][] = [
-    ['Pending review', items.filter(k => k.status === 'Pending').length, '🗂️'],
+    ['Waiting for review', items.filter(k => k.status === 'Pending').length, '🗂️'],
     ['Approved', items.filter(k => k.status === 'Approved').length, '✅'],
     ['Rejected', items.filter(k => k.status === 'Rejected').length, '❌'],
-    ['Expiring', items.filter(k => k.status === 'Expiring').length, '⏳'],
+    ['Expiring soon', items.filter(k => k.status === 'Expiring').length, '⏳'],
   ]
   return (
     <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -638,17 +1053,17 @@ export function KycBoard({ items, emptyLabel, onView, onApprove, onReject, onRem
           <img src={k.avatar} className="h-11 w-11 shrink-0 rounded-full object-cover" />
           <div className="min-w-0 flex-1">
             <p className="text-[14px] font-extrabold text-deep-900">{k.who}</p>
-            <p className="text-xs text-slate-400">{translatePortalText(k.kind)} · {translatePortalText(k.doc)} · {translatePortalText('submitted')} {k.submitted}</p>
+            <p className="text-xs text-slate-400">{translatePortalText(k.kind)} · {translatePortalText(k.doc)} · {translatePortalTemplate('Sent {{date}}', { date: k.submitted })}</p>
             {k.note && <p className="mt-1 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 w-fit">⚠️ {k.note}</p>}
           </div>
-          <ABadge dot={k.status === 'Pending'}>{translatePortalText(k.status)}</ABadge>
+          <ABadge dot={k.status === 'Pending'}>{translatePortalText(k.status === 'Pending' ? 'Waiting for review' : k.status === 'Expiring' ? 'Expiring soon' : k.status)}</ABadge>
           <div className="flex gap-1.5">
-            {onView && <button onClick={() => onView(k.id)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px]"><Eye size={12} /> {translatePortalText('View doc')}</button>}
+            {onView && <button onClick={() => onView(k.id)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px]"><Eye size={12} /> {translatePortalText('Open document')}</button>}
             {k.status === 'Pending' && (<>
               {onApprove && <button onClick={() => onApprove(k.id)} className="btn-admin !py-1.5 !px-2.5 !text-[11px]"><Check size={12} /> {translatePortalText('Approve')}</button>}
               {onReject && <button onClick={() => onReject(k.id)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px] !text-rose-500"><X size={12} /> {translatePortalText('Reject')}</button>}
             </>)}
-            {k.status === 'Expiring' && onRemind && <button onClick={() => onRemind(k.id)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px] !text-amber-600">{translatePortalText('Remind')}</button>}
+            {k.status === 'Expiring' && onRemind && <button onClick={() => onRemind(k.id)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px] !text-amber-600">{translatePortalText('Ask for a new copy')}</button>}
           </div>
         </motion.div>
       ))}
@@ -667,7 +1082,7 @@ function KycPage() {
     setLoading(true)
     documentsApi.all({ limit: 200 })
       .then(res => setDocs(res.data.items))
-      .catch(() => toast(translatePortalText('Could not load KYC documents'), 'warn'))
+      .catch(() => toast(translatePortalText('Could not load the documents. Please refresh the page.'), 'warn'))
       .finally(() => setLoading(false))
   }
   useEffect(() => { load() }, [])
@@ -678,7 +1093,7 @@ function KycPage() {
     if (doc) window.open(doc.fileUrl, '_blank')
   }
   const approve = (id: string) => {
-    documentsApi.verify(id, { status: 'approved' }).then(() => { toast(translatePortalText('Document approved')); load() }).catch(() => toast(translatePortalText('Could not approve document'), 'warn'))
+    documentsApi.verify(id, { status: 'approved' }).then(() => { toast(translatePortalText('Document approved')); load() }).catch(() => toast(translatePortalText('Could not approve the document. Please try again.'), 'warn'))
   }
   const reject = (id: string) =>
     confirmAndRun({
@@ -701,7 +1116,7 @@ function KycPage() {
   const remind = (id: string) =>
     void confirmAndRun({
       title: translatePortalText('Ask for a fresh copy?'),
-      body: translatePortalText('They are notified and the document slot reopens for a new upload.'),
+      body: translatePortalText('They get a message asking them to upload a current copy of this document.'),
       confirmLabel: translatePortalText('Send request'),
       busyLabel: translatePortalText('Sending…'),
       input: {
@@ -711,7 +1126,7 @@ function KycPage() {
         multiline: true,
         maxLength: 400,
       },
-      success: translatePortalText('Re-upload requested'),
+      success: translatePortalText('New copy requested'),
       run: async (message) => {
         await documentsApi.requestReupload(id, message.trim())
         load()
@@ -720,8 +1135,8 @@ function KycPage() {
 
   const remindAllExpiring = () =>
     confirmAndRun({
-      title: `${translatePortalText('Ask for a fresh copy?')} (${formatPortalNumber(expiring.length)})`,
-      body: `${translatePortalText('One re-upload request per expiring document.') || 'One re-upload request per expiring document.'} ${formatPortalNumber(expiring.length)} ${translatePortalText('will be sent.') || 'will be sent.'}`,
+      title: translatePortalTemplate('Ask for fresh copies of {{count}} expiring documents?', { count: formatPortalNumber(expiring.length) }),
+      body: translatePortalTemplate('The owner of each expiring document is asked to upload a current copy. Requests to send: {{count}}.', { count: formatPortalNumber(expiring.length) }),
       confirmLabel: translatePortalText('Send all'),
       busyLabel: translatePortalText('Sending…'),
       input: {
@@ -741,14 +1156,14 @@ function KycPage() {
         load()
         return sent
       },
-      success: (sent) => `${translatePortalText('Re-upload requested')} (${sent})`,
+      success: (sent) => translatePortalTemplate('New copies requested: {{count}}', { count: formatPortalNumber(Number(sent) || 0) }),
     })
 
   return (
     <PageWrap>
       <AdminHeader
         title={translatePortalText('KYC & Verification')}
-        sub={translatePortalText('Cross-platform master queue — identity, business, license, insurance & tax documents')}
+        sub={translatePortalText('Identity and business checks (KYC): every ID, business registration, licence, insurance and tax document sent to BoatPro, in one queue.')}
         icon={<ShieldAlert className="text-emerald-500" />}
         actions={
           <button
@@ -756,7 +1171,7 @@ function KycPage() {
             disabled={expiring.length === 0}
             onClick={() => void remindAllExpiring()}
           >
-            {translatePortalText('Send expiry alerts')}{expiring.length > 0 ? ` (${formatPortalNumber(expiring.length)})` : ''}
+            {translatePortalText('Ask for renewed documents')}{expiring.length > 0 ? ` (${formatPortalNumber(expiring.length)})` : ''}
           </button>
         }
       />
@@ -765,13 +1180,13 @@ function KycPage() {
         <div className="card py-14 text-center text-sm text-slate-400">{translatePortalText('Loading documents…')}</div>
       ) : (<>
         <KycStatCards items={items} />
-        <KycBoard items={items} emptyLabel={translatePortalText('No documents in the queue.')} onView={viewDoc} onApprove={approve} onReject={reject} onRemind={remind} />
+        <KycBoard items={items} emptyLabel={translatePortalText('No documents to check. New uploads will appear here.')} onView={viewDoc} onApprove={approve} onReject={reject} onRemind={remind} />
       </>)}
 
       {/* verification workflow */}
-      <Section title={translatePortalText('Verification workflow')} sub={translatePortalText('Registration → KYC → approval → live')} className="mt-5">
+      <Section title={translatePortalText('How a provider gets onto BoatPro')} sub={translatePortalText('Sign-up → document checks → your approval → live')} className="mt-5">
         <div className="flex items-center gap-1 overflow-x-auto pb-1">
-          {['Registration', 'KYC & Business Verification', 'Admin Approval', 'Provider Goes Live', 'Bookings & Services', 'Payments & Commission', 'Monitoring'].map((s, i, arr) => (
+          {['Sign-up', 'ID & business document checks', 'Admin approval', 'Provider goes live', 'Bookings & services', 'Payments & commission', 'Ongoing checks'].map((s, i, arr) => (
             <React.Fragment key={s}>
               <div className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold ${i < 3 ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white' : 'bg-slate-100 text-slate-400'}`}>
                 {i < 3 && <Check size={12} />}{translatePortalText(s)}

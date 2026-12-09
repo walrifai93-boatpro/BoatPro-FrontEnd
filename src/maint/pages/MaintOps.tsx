@@ -1,19 +1,36 @@
 import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { ClipboardList, Wrench, Stethoscope, CalendarDays, Plus, Check, X, Pencil, Copy, Printer, Pause, Play, ArrowRight, UserCog, Search, Filter, Clock, Calendar, Lock, Bell, CreditCard, CheckCircle2, Trash2, CalendarClock, Receipt } from 'lucide-react'
 import {
   INSPECTION_TYPES, MAINT_CATEGORIES, catByKey, money, avatar,
   type MaintRequest, type WorkOrder, type Inspection, type CheckResult, type SchedItem,
 } from '../maintData'
-import { PageWrap, ChartTip } from './_shared'
+import { PageWrap } from './_shared'
 import { Section, Modal, Counter, printDoc } from '../../ui'
 import { ProposeRescheduleModal, AwaitingRescheduleReply } from '../components/ProposeRescheduleModal'
 import { maintToast, MaintHeader, MBadge, HealthRing, JobProgress, MaintViewToggle } from '../maintUi'
 import { useMaintLive } from '../maintLive'
-import { maintenancePortalApi, type MaintenanceCustomer, type MaintenanceInspection, type MaintenanceProviderRequest, type MaintenanceTechnician, type MaintenanceWorkOrder } from '../../api'
+import { maintenancePortalApi, maintenanceShopApi, type MaintenanceCustomer, type MaintenanceInspection, type MaintenanceProviderRequest, type MaintenanceTechnician, type MaintenanceWorkOrder } from '../../api'
 import { useAuth } from '../../auth'
 import { useLimitAwareAction } from '../../shared/packageLimit'
+import { MaintCategoryBadge, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
+
+/**
+ * Technicians who work in a maintenance category: tagged with it, or tagged
+ * with none (every category the shop offers) — the same rule the server
+ * counts capacity by. No category (an older job) means everyone.
+ */
+const worksIn = (t: MaintenanceTechnician, serviceCategory?: string) =>
+  !serviceCategory || !t.serviceCategories?.length || t.serviceCategories.includes(serviceCategory)
+
+/** The shop's maintenance categories, main one first — the default one until it loads. */
+function useShopCategories() {
+  const [keys, setKeys] = useState<string[]>(['maintenance'])
+  useEffect(() => {
+    maintenanceShopApi.mine().then(res => setKeys(shopCategoryKeys(res.data.shop))).catch(() => undefined)
+  }, [])
+  return keys
+}
 import { formatPortalCurrency, formatPortalDate, formatPortalNumber, formatPortalPercent, formatPortalTime, isPortalArabic, localizedField, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
 
 // Built from the backend enum, not the SERVICE_CATS display grouping: these
@@ -49,6 +66,7 @@ const toRequestView = (request: MaintenanceProviderRequest): MaintRequest => {
     boatType: '',
     boatLen: request.boatLengthFt ? `${formatPortalNumber(request.boatLengthFt)} ${translatePortalText('ft')}` : '',
     cat: request.category,
+    serviceCategory: request.serviceCategory,
     title: String(localizedField(request, 'title') ?? request.title),
     desc: String(localizedField(request, 'description') ?? request.description),
     sourceTitle: request.title,
@@ -87,6 +105,7 @@ const toWorkOrderView = (order: MaintenanceWorkOrder): WorkOrder => {
     customer: order.customerName || 'Customer',
     avatar: '',
     cat: order.category,
+    serviceCategory: (order as any).request?.serviceCategory,
     title: String(localizedField(order, 'title') ?? order.title),
     tech: order.technician?.name || 'Unassigned',
     techAvatar: order.technician?.avatar || '',
@@ -106,7 +125,13 @@ const toWorkOrderView = (order: MaintenanceWorkOrder): WorkOrder => {
     parts: order.partsCost,
     vat: (order as any).vat,
     paused: order.paused,
-    bookedRole: order.bookedRoleAr && isPortalArabic() ? order.bookedRoleAr : order.bookedRole,
+    // A new order's own Arabic copy arrives only after the server translates it; until then the
+    // assigned technician's translated name for the same role stands in.
+    bookedRole: isPortalArabic()
+      ? order.bookedRoleAr
+        || ((order.technician as any)?.roles ?? []).find((r: any) => r?.role === order.bookedRole)?.roleAr
+        || order.bookedRole
+      : order.bookedRole,
     hourlyRate: order.hourlyRate,
     assignments: order.assignments ?? [],
     paymentStatus: isPaid ? 'paid' : 'unpaid',
@@ -240,6 +265,7 @@ function RequestsPage() {
   const [proposeFor, setProposeFor] = useState<string | null>(null)
   const [quoteFor, setQuoteFor] = useState<string | null>(null)
   const [view, setView] = useState<'card' | 'table'>('table')
+  const shopCategories = useShopCategories()
 
   const loadRequests = async () => {
     try {
@@ -279,7 +305,7 @@ function RequestsPage() {
     const customerId = source?.customer?.id || source?.customer?._id
     if (!source || !customerId) { maintToast('This request no longer has an available customer account', 'warn'); return }
     try {
-      await maintenancePortalApi.createManualRequest({ customerId, boatName: source.boatName, boatLengthFt: source.boatLengthFt, category: source.category, title: source.title, description: source.description, priority: source.priority, location: source.location })
+      await maintenancePortalApi.createManualRequest({ customerId, boatName: source.boatName, boatLengthFt: source.boatLengthFt, category: source.category, title: source.title, description: source.description, priority: source.priority, location: source.location, ...(source.serviceCategory ? { serviceType: source.serviceCategory } : {}) })
       await loadRequests()
       maintToast('A real duplicate request was created', 'info')
     } catch (error) {
@@ -292,7 +318,7 @@ function RequestsPage() {
       if (editing) await maintenancePortalApi.updateRequest(editing.id, payload)
       else {
         if (!customerId) { maintToast('Select a BoatPro customer before creating the request', 'warn'); return }
-        await maintenancePortalApi.createManualRequest({ ...payload, customerId })
+        await maintenancePortalApi.createManualRequest({ ...payload, customerId, ...(data.serviceCategory ? { serviceType: data.serviceCategory } : {}) })
       }
       await loadRequests()
       setFormOpen(false); setEditing(null)
@@ -322,8 +348,8 @@ function RequestsPage() {
   const actions = (r: MaintRequest) => (
     <>
       {r.status === 'Pending' ? (<>
-        <button onClick={() => void setStatus(r.id, 'approved', `${r.id} accepted & approved`)} className="grid h-8 w-8 place-items-center rounded-lg bg-emerald-50 text-emerald-600 transition hover:bg-emerald-100" title={translatePortalText("Accept")}><Check size={15} /></button>
-        <button onClick={() => void setStatus(r.id, 'declined', `${r.id} rejected`, 'warn')} className="grid h-8 w-8 place-items-center rounded-lg bg-rose-50 text-rose-600 transition hover:bg-rose-100" title={translatePortalText("Reject")}><X size={15} /></button>
+        <button onClick={() => void setStatus(r.id, 'approved', translatePortalTemplate('{{ref}} accepted', { ref: r.ref }))} className="grid h-8 w-8 place-items-center rounded-lg bg-emerald-50 text-emerald-600 transition hover:bg-emerald-100" title={translatePortalText("Accept")}><Check size={15} /></button>
+        <button onClick={() => void setStatus(r.id, 'declined', translatePortalTemplate('{{ref}} declined', { ref: r.ref }), 'warn')} className="grid h-8 w-8 place-items-center rounded-lg bg-rose-50 text-rose-600 transition hover:bg-rose-100" title={translatePortalText("Reject")}><X size={15} /></button>
       </>) : (<>
         <button onClick={() => openEdit(r)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 transition hover:bg-slate-200" title={translatePortalText("Edit")}><Pencil size={14} /></button>
         {/* Ask the owner to move it, rather than rewriting `preferredDate`
@@ -414,6 +440,7 @@ function RequestsPage() {
                   <div className="mt-3 rounded-xl bg-sand p-3">
                     <p className="flex items-center gap-2 text-[13px] font-extrabold text-deep-900"><span style={{ color: c.color }}>{c.icon}</span> {r.title}</p>
                     <p className="mt-1 text-xs text-slate-500 line-clamp-2">{r.desc}</p>
+                    <MenuPicks record={requestRecords.find(x => x.id === r.id)} />
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
                     <span title={r.booked ? `${translatePortalText('Requested')} ${r.requested}` : undefined}>📅 {r.booked ? `${translatePortalText('Booked for')} ` : ''}{r.date} · {r.time}</span><span>📍 {r.location}</span>
@@ -448,7 +475,7 @@ function RequestsPage() {
                 const c = catByKey(r.cat)
                 return (
                   <motion.div key={r.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
-                    className={`grid grid-cols-[240px_200px_110px_130px_160px_160px] items-center gap-4 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70 ${r.emergency ? 'border-l-4 border-l-rose-500' : ''}`}>
+                    className={`grid grid-cols-[240px_200px_110px_130px_160px_160px] items-center gap-4 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70 ${r.emergency ? 'border-s-4 border-s-rose-500' : ''}`}>
                     <div className="flex items-center gap-3 min-w-0">
                       <img src={r.avatar} className="h-9 w-9 shrink-0 rounded-full object-cover ring-2 ring-white shadow-soft" />
                       <div className="min-w-0">
@@ -473,7 +500,7 @@ function RequestsPage() {
         </div>
       )}
 
-      <RequestFormModal open={formOpen} onClose={() => { setFormOpen(false); setEditing(null) }} onSave={saveRequest} editing={editing} customers={customers} />
+      <RequestFormModal open={formOpen} onClose={() => { setFormOpen(false); setEditing(null) }} onSave={saveRequest} editing={editing} customers={customers} shopCategories={shopCategories} />
       {proposeModal}
       <QuoteModal
         record={quoteFor ? requestRecords.find(x => x.id === quoteFor) ?? null : null}
@@ -506,14 +533,50 @@ function QuoteLine({ r, compact }: { r: MaintRequest; compact?: boolean }) {
  * in the app. Sending one on a pending request accepts the request with it.
  * Revising an accepted quote asks the customer to approve the new figure.
  */
+/** The listed prices of what the boater picked: the starting point for a quote. */
+const menuPicksTotal = (r: MaintenanceProviderRequest) =>
+  (r.servicePackage?.priceFrom ?? 0) + (r.serviceAddOns ?? []).reduce((s, a) => s + (a.priceFrom ?? 0), 0)
+
+/**
+ * The category booked and what was picked from the shop's menu for it, at the
+ * prices it was listed for when the boater booked — frozen on the request, so
+ * a later menu edit never changes what was asked for.
+ */
+function MenuPicks({ record }: { record?: MaintenanceProviderRequest | null }) {
+  const { all } = useMaintCategories()
+  if (!record || (!record.serviceCategory && !record.servicePackage && !record.serviceAddOns?.length)) return null
+  const name = (p: { name: string; nameAr?: string }) => String(localizedField(p, 'name') ?? p.name)
+  return (
+    <div className="mt-2 space-y-1">
+      {record.serviceCategory && <MaintCategoryBadge category={maintCategoryOf(record.serviceCategory, all)} />}
+      {record.servicePackage && (
+        <p className="flex justify-between gap-2 text-xs font-bold text-deep-900">
+          <span className="truncate">📦 {name(record.servicePackage)}</span>
+          <span className="whitespace-nowrap">{translatePortalText('from')} {formatPortalCurrency(record.servicePackage.priceFrom)}</span>
+        </p>
+      )}
+      {(record.serviceAddOns ?? []).map((a, i) => (
+        <p key={i} className="flex justify-between gap-2 text-[11px] font-semibold text-slate-600">
+          <span className="truncate">＋ {name(a)}</span>
+          <span className="whitespace-nowrap">{formatPortalCurrency(a.priceFrom)}</span>
+        </p>
+      ))}
+    </div>
+  )
+}
+
 function QuoteModal({ record, onClose, onSent }: { record: MaintenanceProviderRequest | null; onClose: () => void; onSent: () => void }) {
   const [amount, setAmount] = useState('')
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (!record) return
-    setAmount(record.quotedAmount != null ? String(record.quotedAmount) : '')
-    setNotes(record.quoteNotes ?? '')
+    // A first quote starts from the listed prices of what the boater picked.
+    const listed = menuPicksTotal(record)
+    setAmount(record.quotedAmount != null ? String(record.quotedAmount) : listed > 0 ? String(listed) : '')
+    setNotes(record.quoteNotes ?? (record.servicePackage
+      ? [record.servicePackage.name, ...(record.serviceAddOns ?? []).map(a => a.name)].join(', ')
+      : ''))
   }, [record?.id])
   if (!record) return null
   const revising = record.quotedAmount != null
@@ -542,7 +605,8 @@ function QuoteModal({ record, onClose, onSent }: { record: MaintenanceProviderRe
 
   return (
     <Modal open onClose={onClose} title={translatePortalText(revising ? 'Revise quote' : 'Send quote')}>
-      <p className="mb-4 text-sm text-slate-500">{record.boatName} — {String(localizedField(record, 'title') ?? record.title)}</p>
+      <p className="mb-2 text-sm text-slate-500">{record.boatName} — {String(localizedField(record, 'title') ?? record.title)}</p>
+      <div className="mb-4"><MenuPicks record={record} /></div>
       <label className="label">{translatePortalText('Quote amount (SAR, before VAT)')}</label>
       <input className="input" type="number" min={0} step="0.01" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" autoFocus />
       <label className="label mt-4">{translatePortalText("What's included")}</label>
@@ -561,8 +625,9 @@ function QuoteModal({ record, onClose, onSent }: { record: MaintenanceProviderRe
   )
 }
 
-function RequestFormModal({ open, onClose, onSave, editing, customers: known }: { open: boolean; onClose: () => void; onSave: (r: MaintRequest, customerId?: string) => void; editing: MaintRequest | null; customers: MaintenanceCustomer[] }) {
-  const blank = { customerId: '', customer: '', boat: '', boatLen: '', cat: 'engine', priority: 'Medium' as MaintRequest['priority'], title: '', desc: '', emergency: false }
+function RequestFormModal({ open, onClose, onSave, editing, customers: known, shopCategories }: { open: boolean; onClose: () => void; onSave: (r: MaintRequest, customerId?: string) => void; editing: MaintRequest | null; customers: MaintenanceCustomer[]; shopCategories: string[] }) {
+  const { all: allCategories } = useMaintCategories()
+  const blank = { customerId: '', customer: '', boat: '', boatLen: '', cat: 'engine', priority: 'Medium' as MaintRequest['priority'], title: '', desc: '', emergency: false, serviceCategory: shopCategories[0] }
   const [f, setF] = useState(blank)
   /*
     The list holds this shop's own customers only — the platform no longer hands
@@ -586,7 +651,7 @@ function RequestFormModal({ open, onClose, onSave, editing, customers: known }: 
     }
   }
   React.useEffect(() => {
-    if (open) setF(editing ? { customerId: '', customer: editing.customer, boat: editing.boat, boatLen: editing.boatLen, cat: editing.cat, priority: editing.priority, title: editing.sourceTitle ?? editing.title, desc: editing.sourceDesc ?? editing.desc, emergency: !!editing.emergency } : blank)
+    if (open) setF(editing ? { customerId: '', customer: editing.customer, boat: editing.boat, boatLen: editing.boatLen, cat: editing.cat, priority: editing.priority, title: editing.sourceTitle ?? editing.title, desc: editing.sourceDesc ?? editing.desc, emergency: !!editing.emergency, serviceCategory: editing.serviceCategory ?? shopCategories[0] } : blank)
   }, [open, editing])
   const set = (k: keyof typeof f) => (v: any) => setF(s => ({ ...s, [k]: v }))
   const submit = () => {
@@ -596,7 +661,7 @@ function RequestFormModal({ open, onClose, onSave, editing, customers: known }: 
       id: '', customer: customer?.name || '', avatar: customer?.avatar || '', boat: '', boatType: '', boatLen: '',
       cat: 'engine', title: '', desc: '', date: '', time: '', priority: 'Medium', status: 'Pending', photos: 0, source: 'BoatPro', location: '',
     }
-    onSave({ ...base, customer: customer?.name || base.customer, boat: f.boat, boatLen: f.boatLen || base.boatLen, cat: f.cat, priority: f.emergency ? 'Critical' : f.priority, title: f.title, desc: f.desc, emergency: f.emergency }, f.customerId || undefined)
+    onSave({ ...base, customer: customer?.name || base.customer, boat: f.boat, boatLen: f.boatLen || base.boatLen, cat: f.cat, priority: f.emergency ? 'Critical' : f.priority, title: f.title, desc: f.desc, emergency: f.emergency, serviceCategory: f.serviceCategory }, f.customerId || undefined)
   }
   return (
     <Modal open={open} onClose={onClose} title={editing ? `✏️ Edit ${editing.id}` : translatePortalText("🔧 Create maintenance request")} wide>
@@ -611,6 +676,14 @@ function RequestFormModal({ open, onClose, onSave, editing, customers: known }: 
         </div>
         <div><label className="label">{translatePortalText("Boat")}</label><input className="input" value={f.boat} onChange={e => set('boat')(e.target.value)} placeholder={translatePortalText("Boat name")} /></div>
         <div><label className="label">{translatePortalText("Boat length")}</label><input className="input" value={f.boatLen} onChange={e => set('boatLen')(e.target.value)} placeholder={translatePortalText("e.g. 42 ft")} /></div>
+        {/* Which of the shop's categories the job is for — only a shop that runs
+            several has a choice. Set when the request is made. */}
+        {shopCategories.length > 1 && (
+          <div><label className="label">{translatePortalText("Service type")}</label>
+            <select className="input" value={f.serviceCategory} disabled={!!editing} onChange={e => set('serviceCategory')(e.target.value)}>
+              {shopCategories.map(k => <option key={k} value={k}>{maintCategoryName(maintCategoryOf(k, allCategories))}</option>)}
+            </select></div>
+        )}
         <div><label className="label">{translatePortalText("Service category")}</label>
           <select className="input" value={f.cat} onChange={e => set('cat')(e.target.value)}>{CAT_NAMES.map(c => <option key={c.key} value={c.key}>{c.name}</option>)}</select></div>
         <div><label className="label">{translatePortalText("Priority")}</label><select className="input" value={f.priority} onChange={e => set('priority')(e.target.value)}>{['Low', 'Medium', 'High', 'Critical'].map(p => <option key={p} value={p}>{translatePortalText(p)}</option>)}</select></div>
@@ -652,7 +725,16 @@ function WorkOrdersPage() {
   // unassigned job, where picking a technician both sets it and moves the
   // status forward in one request (assigning someone IS what "Assigned" means).
   const [assignFor, setAssignFor] = useState<string | null>(null)
-  const order = orders.find(w => w.id === sel)
+  const selected = orders.find(w => w.id === sel)
+  // A just-booked role has no Arabic copy on the order yet: use the technicians' translated name for it.
+  const roleArabic = React.useMemo(() => {
+    const m = new Map<string, string>()
+    for (const t of technicians) for (const r of (t.roles ?? []) as any[]) if (r?.role && r?.roleAr) m.set(r.role, r.roleAr)
+    return m
+  }, [technicians])
+  const order = selected && isPortalArabic() && selected.bookedRole && roleArabic.has(selected.bookedRole)
+    ? { ...selected, bookedRole: roleArabic.get(selected.bookedRole) }
+    : selected
   const reassignOrder = orders.find(w => w.id === reassignFor)
   const assignOrder = orders.find(w => w.id === assignFor)
 
@@ -699,7 +781,7 @@ function WorkOrdersPage() {
     try {
       await maintenancePortalApi.updateWorkOrder(reassignFor, { technicianId: techId, ...(bookedRole ? { bookedRole } : {}) })
       await loadOrders()
-      maintToast(`${target?.code ?? reassignFor} reassigned to ${technician.name}`, 'info'); setReassignFor(null)
+      maintToast(translatePortalTemplate('{{code}} reassigned to {{name}}', { code: target?.code ?? reassignFor, name: technician.name }), 'info'); setReassignFor(null)
     } catch (error) {
       maintToast(error instanceof Error ? error.message : 'Could not reassign work order', 'warn')
     }
@@ -710,7 +792,7 @@ function WorkOrdersPage() {
     try {
       await maintenancePortalApi.updateWorkOrder(assignFor, { technicianId: techId, status: 'assigned', ...(bookedRole ? { bookedRole } : {}) })
       await loadOrders()
-      maintToast(`${target?.code ?? assignFor} assigned to ${technician.name}`, 'info'); setAssignFor(null)
+      maintToast(translatePortalTemplate('{{code}} assigned to {{name}}', { code: target?.code ?? assignFor, name: technician.name }), 'info'); setAssignFor(null)
     } catch (error) {
       maintToast(error instanceof Error ? error.message : 'Could not assign technician', 'warn')
     }
@@ -719,7 +801,7 @@ function WorkOrdersPage() {
     try {
       await maintenancePortalApi.updateWorkOrder(w.id, { status: next, ...extraData })
       await loadOrders()
-      maintToast(`${w.code ?? w.id} moved to ${displayStatus(next)}`)
+      maintToast(translatePortalTemplate('{{code}} moved to {{status}}', { code: w.code ?? w.id, status: translatePortalText(displayStatus(next)) }))
     } catch (error) {
       maintToast(error instanceof Error ? error.message : 'Could not update status', 'warn')
     }
@@ -765,7 +847,8 @@ function WorkOrdersPage() {
 
   const rowActions = (w: WorkOrder) => (
     <>
-      <button onClick={() => setSel(w.id)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px]">{translatePortalText("Open")}</button>
+      {/* The verb, not the shared "Open" status word (مفتوح), which read as a state on this button. */}
+      <button onClick={() => setSel(w.id)} className="btn-ghost !py-1.5 !px-2.5 !text-[11px]">{isPortalArabic() ? 'فتح' : 'Open'}</button>
       <button onClick={() => void togglePause(w)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 transition hover:bg-slate-200" title={w.paused ? translatePortalText("Resume") : translatePortalText("Pause")}>{w.paused ? <Play size={13} /> : <Pause size={13} />}</button>
       <button onClick={() => printWO(w)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 transition hover:bg-slate-200" title={translatePortalText("Print")}><Printer size={13} /></button>
     </>
@@ -809,7 +892,7 @@ function WorkOrdersPage() {
                     </div>
                     <div className="flex items-center gap-2 min-w-0">
                       <img src={w.techAvatar} className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-slate-200" />
-                      <span className="truncate text-xs font-semibold text-slate-600">{w.tech}</span>
+                      <span className="truncate text-xs font-semibold text-slate-600">{translatePortalText(w.tech)}</span>
                     </div>
                     {/* Schedule / Time Column */}
                     <div className="min-w-0 whitespace-nowrap">
@@ -874,7 +957,7 @@ function WorkOrdersPage() {
                 </div>
                 <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-sand p-2.5">
                   <img src={w.techAvatar} className="h-7 w-7 rounded-full object-cover" />
-                  <span className="truncate text-xs font-semibold text-slate-600">{w.tech}</span>
+                  <span className="truncate text-xs font-semibold text-slate-600">{translatePortalText(w.tech)}</span>
                   <span className="ms-auto"><MBadge dot={['In progress', 'En route', 'Diagnosis'].includes(w.status)}>{w.paused && !['Cancelled', 'Completed', 'Delivered'].includes(w.status) ? translatePortalText("Paused") : w.status}</MBadge></span>
                 </div>
                 <div className="mt-3 flex items-center gap-2">
@@ -904,10 +987,10 @@ function WorkOrdersPage() {
       </Modal>
 
       {/* Reassign: change who's on an already-assigned job, status unchanged. */}
-      <TechPickerModal open={!!reassignFor} onClose={() => setReassignFor(null)} onPick={reassign} currentTech={reassignOrder?.tech} title={`${translatePortalText("Reassign")} ${reassignOrder?.code ?? reassignFor ?? ''}`} technicians={technicians} />
+      <TechPickerModal open={!!reassignFor} onClose={() => setReassignFor(null)} onPick={reassign} currentTech={reassignOrder?.tech} title={`${translatePortalText("Reassign")} ${reassignOrder?.code ?? reassignFor ?? ''}`} technicians={technicians} serviceCategory={reassignOrder?.serviceCategory} />
 
       {/* Assign: picking a technician here also moves the job into "Assigned". */}
-      <TechPickerModal open={!!assignFor} onClose={() => setAssignFor(null)} onPick={assignAndAdvance} title={`${translatePortalText("Assign a technician")} — ${assignOrder?.code ?? assignFor ?? ''}`} technicians={technicians} />
+      <TechPickerModal open={!!assignFor} onClose={() => setAssignFor(null)} onPick={assignAndAdvance} title={`${translatePortalText("Assign a technician")} — ${assignOrder?.code ?? assignFor ?? ''}`} technicians={technicians} serviceCategory={assignOrder?.serviceCategory} />
 
       <WorkOrderFormModal open={newOpen} onClose={() => setNewOpen(false)} onSave={addOrder} technicians={technicians} />
       {createWO.modal}
@@ -928,7 +1011,10 @@ function getStepStage(statusKey?: string, status?: string): number {
   const sk = (statusKey || '').toLowerCase()
   const s = (status || '').toLowerCase()
   if (sk === 'delivered' || s === 'delivered') return 5
-  if (sk === 'completed' || s === 'completed' || sk === 'quality_check' || s === 'quality check') return 4
+  // Completed is past the quality check and waiting on delivery (payment), so
+  // the check reads as done and Delivered is the step in front of it.
+  if (sk === 'completed' || s === 'completed') return 5
+  if (sk === 'quality_check' || s === 'quality check') return 4
   if (sk === 'in_progress' || s === 'in progress' || sk === 'awaiting_approval' || sk === 'waiting_parts') return 3
   if (sk === 'inspection' || s === 'inspection' || sk === 'diagnosis') return 2
   if (sk === 'assigned' || s === 'assigned' || sk === 'en_route') return 1
@@ -965,6 +1051,9 @@ function WorkOrderDetail({
   const hasNextSteps = nextOptions.length > 0 || canCancel
 
   const [progressDraft, setProgressDraft] = useState(order.progress)
+  // Follow the saved value: completing a job pins it at 100% on the server,
+  // and the slider kept showing what it held before.
+  useEffect(() => { setProgressDraft(order.progress) }, [order.progress])
   const [hoursDraft, setHoursDraft] = useState(order.hours)
 
   /**
@@ -1125,7 +1214,7 @@ function WorkOrderDetail({
             ) : (
               <span className="grid h-6 w-6 place-items-center rounded-full bg-violet-100 text-xs">🧑‍🔧</span>
             )}
-            <p className="truncate text-sm font-extrabold text-deep-900">{order.tech}</p>
+            <p className="truncate text-sm font-extrabold text-deep-900">{translatePortalText(order.tech)}</p>
           </div>
         </div>
         <div className="rounded-2xl border border-slate-100 bg-sand/60 p-3.5 transition hover:bg-sand">
@@ -1366,8 +1455,10 @@ function WorkOrderDetail({
       </div>
 
       {/* The customer agreed to a price. Logged work over it is not billed —
-          the server caps the invoice — so say so before the job is closed. */}
-      {overQuote > 0 && (
+          the server caps the invoice — so say so before the job is closed.
+          Once it is closed the invoice has been raised and the advice to send
+          a revised quote no longer applies. */}
+      {overQuote > 0 && !isDone && (
         <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
           <span>⚠️</span>
           <span>
@@ -1513,6 +1604,7 @@ function TechPickerModal({
   currentTech,
   title,
   technicians,
+  serviceCategory,
 }: {
   open: boolean
   onClose: () => void
@@ -1520,8 +1612,13 @@ function TechPickerModal({
   currentTech?: string
   title: string
   technicians: MaintenanceTechnician[]
+  /** The job's maintenance category: only workers in it are offered. */
+  serviceCategory?: string
 }) {
-  const list = technicians
+  const { all: allCategories } = useMaintCategories()
+  const list = technicians.filter(t => worksIn(t, serviceCategory))
+  /** Said when the category hides anyone, so a missing name is not a mystery. */
+  const hiddenByCategory = technicians.length - list.length
   const [expanded, setExpanded] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [selectedRole, setSelectedRole] = useState<string>('All')
@@ -1552,6 +1649,17 @@ function TechPickerModal({
       }
     }
     return ['All', ...Array.from(set).slice(0, 8)]
+  }, [list])
+  // Chip text in the console language; the chips keep the English role as their key for filtering.
+  const roleChipLabel = React.useMemo(() => {
+    const labels = new Map<string, string>([['All', translatePortalText('All')]])
+    for (const t of list) {
+      if (t.role) labels.set(t.role, localizedField(t, 'role') || translatePortalText(t.role))
+      for (const r of t.roles ?? []) {
+        if (r.role) labels.set(r.role, localizedField(r, 'role') || translatePortalText(r.role))
+      }
+    }
+    return (role: string) => labels.get(role) ?? translatePortalText(role)
   }, [list])
 
   // Multi-field search across Name, Role, Roles array, Skills, Categories, Email, Phone
@@ -1597,6 +1705,12 @@ function TechPickerModal({
   return (
     <Modal open={open} onClose={onClose} title={`👷 ${title}`} wide>
       <div className="space-y-3">
+        {serviceCategory && hiddenByCategory > 0 && (
+          <p className="flex flex-wrap items-center gap-1.5 rounded-xl bg-violet-50 px-3 py-2 text-xs text-violet-800 dark:bg-violet-950/30 dark:text-violet-200">
+            <MaintCategoryBadge category={maintCategoryOf(serviceCategory, allCategories)} />
+            {translatePortalTemplate('Showing the workers in this category — {{count}} others work elsewhere in your shop.', { count: formatPortalNumber(hiddenByCategory) })}
+          </p>
+        )}
         {/* Search bar */}
         <div className="relative">
           <Search size={16} className="absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -1634,7 +1748,7 @@ function TechPickerModal({
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-slate-800'
                   }`}
                 >
-                  {role}
+                  {roleChipLabel(role)}
                 </button>
               )
             })}
@@ -2068,207 +2182,6 @@ function ChecklistModal({ type, onClose, onSave, techs }: { type: { key: string;
           </div>
         </div>
       )}
-    </Modal>
-  )
-}
-
-// ══════════ SCHEDULE & PLANNING (§7, §8) ══════════
-// Descriptive-only categories — there's no maintenance-strategy field (preventive
-// vs corrective vs predictive) anywhere in the backend, so this is a navigational
-// picker rather than a source of counts.
-const MAINT_PLAN_META = [
-  { key: 'preventive', name: 'Preventive', icon: '🛡️', desc: 'Scheduled service before failure' },
-  { key: 'corrective', name: 'Corrective', icon: '🔧', desc: 'Repair after fault reported' },
-  { key: 'predictive', name: 'Predictive', icon: '🤖', desc: 'From inspection/sensor trends' },
-  { key: 'emergency', name: 'Emergency', icon: '🚨', desc: 'Immediate SOS dispatch' },
-  { key: 'seasonal', name: 'Seasonal', icon: '🍂', desc: 'Haul-out, winterize, commission' },
-  { key: 'annual', name: 'Annual', icon: '📅', desc: 'Yearly certification & survey' },
-]
-const todayKey = (d: Date) => d.toDateString()
-export function MaintSchedule() { return <SchedulePage /> }
-function SchedulePage() {
-  const [technicians, setTechnicians] = useState<MaintenanceTechnician[]>([])
-  const [workOrders, setWorkOrders] = useState<MaintenanceWorkOrder[]>([])
-  const [newOpen, setNewOpen] = useState(false)
-  const [plan, setPlan] = useState<typeof MAINT_PLAN_META[number] | null>(null)
-
-  const load = () => {
-    Promise.all([
-      maintenancePortalApi.technicians(),
-      maintenancePortalApi.workOrders({ limit: 200 }),
-    ]).then(([techRes, woRes]) => {
-      setTechnicians(techRes.data.technicians || [])
-      setWorkOrders(woRes.data.items || [])
-    }).catch(() => maintToast('Could not load schedule', 'warn'))
-  }
-  useEffect(load, [])
-
-  const today = todayKey(new Date())
-  const todaySchedule = workOrders
-    .filter(w => w.scheduledFor && todayKey(new Date(w.scheduledFor)) === today)
-    .sort((a, b) => new Date(a.scheduledFor!).getTime() - new Date(b.scheduledFor!).getTime())
-
-  // Real job counts per weekday (Mon–Sun, current week) from each work order's scheduledFor.
-  const weekLoad = (() => {
-    const now = new Date()
-    const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7)); monday.setHours(0, 0, 0, 0)
-    const days = Array.from({ length: 7 }, (_, i) => {
-      const day = new Date(monday)
-      day.setDate(monday.getDate() + i)
-      return formatPortalDate(day, { weekday: 'short' })
-    })
-    const counts = days.map(d => ({ d, jobs: 0 }))
-    for (const w of workOrders) {
-      if (!w.scheduledFor) continue
-      const diff = Math.floor((new Date(w.scheduledFor).getTime() - monday.getTime()) / 86400000)
-      if (diff >= 0 && diff < 7) counts[diff].jobs++
-    }
-    return counts
-  })()
-
-  const onDuty = technicians.filter(t => (t.approvalStatus === 'approved' || !t.approvalStatus) && t.status === 'on_duty').slice(0, 5)
-  const jobsTodayFor = (techId?: string) => techId ? todaySchedule.filter(w => (typeof w.technician === 'object' ? (w.technician?._id || w.technician?.id) : w.technician) === techId).length : 0
-
-  const createWO = useLimitAwareAction(maintenancePortalApi.createWorkOrder)
-
-  const addJob = async (payload: Record<string, unknown>) => {
-    const created = await createWO.run(payload)
-    if (!created) return
-    setNewOpen(false); maintToast('New job scheduled'); load()
-  }
-
-  return (
-    <PageWrap>
-      <MaintHeader title={translatePortalText("Schedule & Planning")} sub="Daily, weekly & technician calendars, plus preventive maintenance plans" icon={<CalendarDays className="text-violet-500" />}
-        actions={<button className="btn-maint" onClick={() => setNewOpen(true)}><Plus size={15} /> {translatePortalText("Schedule job")}</button>} />
-
-      <div className="grid gap-5 lg:grid-cols-3">
-        <Section title={translatePortalText("Today · timeline")} sub={formatPortalDate(new Date(), { weekday: 'long', month: 'long', day: 'numeric' })} className="lg:col-span-2">
-          {todaySchedule.length === 0 && <p className="py-10 text-center text-sm text-slate-400">{translatePortalText("Nothing scheduled for today.")}</p>}
-          <div className="relative space-y-3 ps-6">
-            {todaySchedule.length > 0 && <div className="absolute start-2 top-1 bottom-1 w-0.5 bg-gradient-to-b from-violet-400 to-indigo-300" />}
-            {todaySchedule.map((w, i) => {
-              const c = catByKey(w.category)
-              return (
-                <motion.div key={w.id} initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }} className="relative">
-                  <span className="absolute -start-[18px] top-3 h-3 w-3 rounded-full border-2 border-white bg-violet-500 shadow" />
-                  <div className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-sand/60 p-3">
-                    <div className="w-14 shrink-0 text-center"><p className="font-display text-sm font-extrabold text-deep-900">{formatPortalTime(w.scheduledFor!)}</p><p className="text-[10px] text-slate-400">{formatPortalNumber(w.estimatedHours)} {translatePortalText("h")}</p></div>
-                    <span className="grid h-9 w-9 place-items-center rounded-xl text-base" style={{ background: `${c.color}1a` }}>{c.icon}</span>
-                    <div className="min-w-0 flex-1"><p className="truncate text-[13px] font-extrabold text-deep-900">{w.boatName} · {w.title}</p><p className="text-[11px] text-slate-400">{w.technician?.name || translatePortalText("Unassigned")}</p></div>
-                    <MBadge>{displayStatus(w.status)}</MBadge>
-                  </div>
-                </motion.div>
-              )
-            })}
-          </div>
-        </Section>
-
-        <div className="space-y-5">
-          <Section title={translatePortalText("This week")} sub={translatePortalText("Job load by day")}>
-            <ResponsiveContainer width="100%" height={180}>
-              <BarChart data={weekLoad} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#eef2f7" vertical={false} />
-                <XAxis dataKey="d" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                <Tooltip content={<ChartTip />} cursor={{ fill: 'rgba(139,92,246,0.06)' }} />
-                <Bar dataKey="jobs" name={translatePortalText("Jobs")} fill="#8b5cf6" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </Section>
-          <Section title={translatePortalText("Technician schedules")} sub={translatePortalText("On-duty today")}>
-            <div className="space-y-2">
-              {onDuty.length === 0 && <p className="py-4 text-center text-xs text-slate-400">{translatePortalText("No technicians on duty.")}</p>}
-              {onDuty.map(t => (
-                <div key={t.id} className="flex items-center gap-2.5">
-                  <img src={t.avatar || avatar(1)} className="h-7 w-7 rounded-full object-cover" />
-                  <span className="truncate text-xs font-semibold text-deep-800">{t.name.split(' ')[0]}</span>
-                  <span className="ms-auto text-[11px] font-bold text-slate-400">{formatPortalNumber(jobsTodayFor(t.id))} {translatePortalText("job")}{jobsTodayFor(t.id) === 1 ? '' : translatePortalText("s")} {translatePortalText("today")}</span>
-                </div>
-              ))}
-            </div>
-          </Section>
-        </div>
-      </div>
-
-      <Section title={translatePortalText("Maintenance plans")} sub={translatePortalText("Preventive, corrective, predictive, seasonal & annual programs")} className="mt-5">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {MAINT_PLAN_META.map((p, i) => (
-            <motion.button key={p.key} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}
-              onClick={() => setPlan(p)}
-              className="rounded-2xl border border-slate-100 bg-sand p-4 text-center transition hover:border-violet-300 hover:bg-violet-50 hover:shadow-soft active:scale-95">
-              <span className="text-2xl">{p.icon}</span>
-              <p className="mt-1.5 text-[13px] font-extrabold text-deep-900">{translatePortalText(p.name)}</p>
-              <p className="mt-0.5 text-[10px] text-slate-400 line-clamp-2">{translatePortalText(p.desc)}</p>
-            </motion.button>
-          ))}
-        </div>
-      </Section>
-
-      <ScheduleJobModal open={newOpen} onClose={() => setNewOpen(false)} onSave={addJob} technicians={technicians} />
-
-      <Modal open={!!plan} onClose={() => setPlan(null)} title={plan ? `${plan.icon} ${translatePortalText(`${plan.name} maintenance`)}` : ''}>
-        {plan && <p className="text-sm text-slate-500">{translatePortalText(plan.desc)}</p>}
-      </Modal>
-      {createWO.modal}
-    </PageWrap>
-  )
-}
-
-function ScheduleJobModal({ open, onClose, onSave, technicians }: { open: boolean; onClose: () => void; onSave: (payload: Record<string, unknown>) => Promise<void>; technicians: MaintenanceTechnician[] }) {
-  /**
-   * A scheduling dialog that could only schedule today.
-   *
-   * There was no date field at all: `submit` built `new Date()` and called
-   * `setHours()` on it, so every job landed on the current day whatever the
-   * workshop intended. The time input was labelled "Time (today)", which was at
-   * least honest, but it made the feature useless for the ordinary case — a job
-   * booked in for next Tuesday — and `scheduledFor` on the API has always
-   * accepted any instant.
-   *
-   * Defaults to today so the common case still takes one click.
-   */
-  const localToday = () => {
-    const n = new Date()
-    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
-  }
-  const blank = { boat: '', job: '', techId: '', cat: 'engine', date: localToday(), time: '09:00', estHours: 2 }
-  const [f, setF] = useState(blank)
-  const [saving, setSaving] = useState(false)
-  React.useEffect(() => { if (open) setF({ ...blank, techId: technicians[0]?.id || '' }) }, [open, technicians])
-  const set = (k: keyof typeof f) => (v: any) => setF(s => ({ ...s, [k]: v }))
-  const submit = async () => {
-    if (!f.boat.trim() || !f.job.trim()) { maintToast('Fill boat and job', 'warn'); return }
-    const [h, m] = f.time.split(':').map(Number)
-    const [y, mo, d] = f.date.split('-').map(Number)
-    if (!y || !mo || !d) { maintToast('Pick a date for the job', 'warn'); return }
-    // Constructed from local parts so the instant is the workshop's own clock,
-    // not a UTC reading of it.
-    const scheduledFor = new Date(y, mo - 1, d, h, m, 0, 0)
-    setSaving(true)
-    try {
-      await onSave({ boatName: f.boat.trim(), title: f.job.trim(), category: f.cat, technicianId: f.techId || undefined, scheduledFor: scheduledFor.toISOString(), estimatedHours: f.estHours })
-    } catch (e) {
-      maintToast(e instanceof Error ? e.message : 'Could not schedule job', 'warn')
-    } finally {
-      setSaving(false)
-    }
-  }
-  return (
-    <Modal open={open} onClose={onClose} title={translatePortalText("📅 Schedule a job")} wide>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div><label className="label">{translatePortalText("Boat")}</label><input className="input" value={f.boat} onChange={e => set('boat')(e.target.value)} placeholder={translatePortalText("Boat name")} /></div>
-        <div><label className="label">{translatePortalText("Job")}</label><input className="input" value={f.job} onChange={e => set('job')(e.target.value)} placeholder={translatePortalText("e.g. Engine cooling repair")} /></div>
-        <div><label className="label">{translatePortalText("Technician")}</label><select className="input" value={f.techId} onChange={e => set('techId')(e.target.value)}><option value="">{translatePortalText("Unassigned")}</option>{technicians.map(t => { const unapproved = t.approvalStatus === 'pending' || t.approvalStatus === 'rejected'; return <option key={t.id} value={t.id} disabled={unapproved}>{t.name}{t.approvalStatus === 'pending' ? translatePortalText(" (⏳ Awaiting Admin Approval)") : t.approvalStatus === 'rejected' ? translatePortalText(" (✕ Rejected)") : ''}</option> })}</select></div>
-        <div><label className="label">{translatePortalText("Category")}</label><select className="input" value={f.cat} onChange={e => set('cat')(e.target.value)}>{CAT_NAMES.map(c => <option key={c.key} value={c.key}>{c.name}</option>)}</select></div>
-        <div><label className="label">{translatePortalText("Date")}</label><input type="date" className="input" min={localToday()} value={f.date} onChange={e => set('date')(e.target.value)} /></div>
-        <div><label className="label">{translatePortalText("Time")}</label><input type="time" className="input" value={f.time} onChange={e => set('time')(e.target.value)} /></div>
-        <div><label className="label">{translatePortalText("Est. hours")}</label><input type="number" min={1} className="input" value={f.estHours} onChange={e => set('estHours')(Math.max(1, Number(e.target.value)))} /></div>
-      </div>
-      <div className="mt-6 flex justify-end gap-2">
-        <button onClick={onClose} className="btn-ghost">{translatePortalText("Cancel")}</button>
-        <button onClick={submit} disabled={saving} className="btn-maint disabled:opacity-60">{saving ? translatePortalText("Scheduling…") : translatePortalText("Schedule job")}</button>
-      </div>
     </Modal>
   )
 }

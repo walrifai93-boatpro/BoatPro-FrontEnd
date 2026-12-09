@@ -13,21 +13,33 @@
 // ---------------------------------------------------------------------------
 
 import { io, type Socket } from 'socket.io-client';
-import { API_URL, getToken } from './api';
+import { SERVER_URL, getToken } from './api';
 
-/** Socket.IO attaches to the server origin, not the `/api/v1` REST base. */
-const SOCKET_ORIGIN = API_URL.replace(/\/api\/v\d+\/?$/, '');
+/**
+ * Socket.IO attaches to the backend's root, not the `/api/v1` REST base.
+ *
+ * Split into origin + path because socket.io-client reads a URL path as a
+ * *namespace*, not a mount point: `io('https://boatpro.club/api')` would join
+ * namespace "/api" over `boatpro.club/socket.io` (the client's website), not
+ * connect to the backend at `boatpro.club/api/socket.io`.
+ */
+const SOCKET_BASE = new URL(SERVER_URL);
+const SOCKET_ORIGIN = SOCKET_BASE.origin;
+const SOCKET_PATH = `${SOCKET_BASE.pathname.replace(/\/+$/, '')}/socket.io`;
 
 let socket: Socket | null = null;
 
 function ensureSocket(): Socket {
   if (!socket) {
     socket = io(SOCKET_ORIGIN, {
+      path: SOCKET_PATH,
       autoConnect: false,
-      // The portal runs in a browser behind whatever proxy the deployment sits
-      // on, so polling has to stay available as a transport fallback — unlike
-      // the mobile apps, which can assume websockets.
-      transports: ['websocket', 'polling'],
+      // Long-polling first, then upgrade to a websocket when the proxy allows
+      // it. socket.io-client only ever tries the FIRST transport in this list
+      // (unless `tryAllTransports` is set), so `['websocket', 'polling']` was
+      // effectively websocket-only: behind boatpro.club's nginx, which answers
+      // the websocket upgrade with 400, the portal never connected at all.
+      transports: ['polling', 'websocket'],
     });
   }
   return socket;

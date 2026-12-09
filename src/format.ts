@@ -1,4 +1,5 @@
 import { formatMoney } from './live'
+import { isPortalArabic } from './i18n/runtime'
 
 // ---------------------------------------------------------------------------
 // Small formatting helpers shared by the fuel / maintenance / admin portals,
@@ -52,3 +53,10 @@ export const PLACEHOLDER_AVATAR =
  * placeholder", and the seed only ever chose which stranger to show.
  */
 export const avatar = (_n?: number) => PLACEHOLDER_AVATAR;
+
+/**
+ * The arrow between two ends of a range ("12 Jan → 15 Jan"). Text arrows are
+ * not mirrored by the bidi algorithm, so in Arabic (read right-to-left) the
+ * "from" end sits on the right and the arrow has to point left.
+ */
+export const rangeArrow = () => (isPortalArabic() ? '←' : '→');

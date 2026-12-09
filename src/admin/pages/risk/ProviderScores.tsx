@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { businessNameOf } from '../../../utils/localizedName'
 import { TableToolbar, useTableFilters, NoFilterMatches, type TableFiltersConfig } from '../../../shared/TableFilters'
 import { motion } from 'framer-motion'
 import { RefreshCw, Radar, Plus, XCircle } from 'lucide-react'
 import { confirmAndRun } from '../../../async'
 import { Modal, toast, Spinner, Avatar } from '../../../ui'
 import { riskApi, type ProviderBalanceRow, type RiskAssessmentView, type RiskEventRow } from '../../../api'
-import { translatePortalText, formatPortalNumber, formatPortalDate } from '../../../i18n/runtime'
+import { translatePortalText, translatePortalTemplate, formatPortalNumber, formatPortalDate } from '../../../i18n/runtime'
+import { riskEventLabel, financialStateLabel } from './riskShared'
 
 /**
  * The fraud and risk console.
@@ -49,8 +51,8 @@ const EVENT_TYPES = [
   'listing_fraud',
 ]
 
-const label = (s: string) => translatePortalText(s.replace(/_/g, ' '))
-const nameOf = (p: ProviderBalanceRow) => p.business?.businessName || p.name
+const label = riskEventLabel
+const nameOf = (p: ProviderBalanceRow) => businessNameOf(p.business) || p.name
 
 /** Red above the cash-withdrawal line, amber above the warning line. */
 function scoreTone(score: number, thresholds: Record<string, number>): string {
@@ -79,7 +81,7 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
       setThresholds(res.data.thresholds ?? {})
       onRows?.(res.data.items, res.data.thresholds ?? {})
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load the risk queue'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load provider scores. Please try again.'), 'warn')
     } finally {
       setLoading(false)
     }
@@ -90,10 +92,10 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
   const sweep = async () => {
     try {
       const res = await riskApi.sweep()
-      toast(translatePortalText(`Swept ${formatPortalNumber(res.data.providers)} provider(s), raised ${formatPortalNumber(res.data.raised)} signal(s)`))
+      toast(translatePortalTemplate('Checked {{providers}} provider(s) — {{count}} new warning(s) found.', { providers: res.data.providers, count: res.data.raised }))
       await load()
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Sweep failed'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'The check did not finish. Please try again.'), 'warn')
     }
   }
 
@@ -106,19 +108,19 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
     searchFields: (p) => [p.name, p.business?.businessName, p.email],
     filters: [
       { key: 'type', label: translatePortalText('Provider type'), get: (p) => p.onboarding?.providerType ? translatePortalText(p.onboarding.providerType.replace(/_/g, ' ')) : undefined },
-      { key: 'financial', label: translatePortalText('Financial state'), get: (p) => p.enforcement?.financialState ? translatePortalText(p.enforcement.financialState) : translatePortalText('good') },
+      { key: 'financial', label: translatePortalText('Payment standing'), get: (p) => financialStateLabel(p.enforcement?.financialState ?? 'good') },
       {
         key: 'cash',
-        label: translatePortalText('Cash standing'),
+        label: translatePortalText('Cash payments'),
         options: [
-          { value: 'blocked', label: translatePortalText('Cash withdrawn') },
-          { value: 'allowed', label: translatePortalText('Cash allowed') },
+          { value: 'blocked', label: translatePortalText('Cash payments stopped') },
+          { value: 'allowed', label: translatePortalText('Cash payments allowed') },
         ],
         get: (p) => (p.enforcement?.cashBlocked ? 'blocked' : 'allowed'),
       },
       {
         key: 'signal',
-        label: translatePortalText('Risk signal'),
+        label: translatePortalText('Reason flagged'),
         // Derived from the signals actually present, so the list can never offer a
         // signal that no provider on screen was flagged for.
         options: [...new Set(rows.flatMap(r => r.enforcement?.riskSignals ?? []))]
@@ -131,7 +133,7 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
     sortOptions: [
       // Highest score first: the queue exists to be worked from the top.
       { key: 'score', label: translatePortalText('Risk score'), get: (p) => p.enforcement?.riskScore ?? 0, defaultDir: 'desc' },
-      { key: 'name', label: translatePortalText('Provider'), get: (p) => p.business?.businessName || p.name, defaultDir: 'asc' },
+      { key: 'name', label: translatePortalText('Provider'), get: (p) => businessNameOf(p.business) || p.name, defaultDir: 'asc' },
     ],
     defaultSort: 'score',
   }), [rows])
@@ -146,15 +148,15 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
             className={`rounded-full px-3 py-1.5 text-[11px] font-bold ring-1 transition ${
               minScore === n ? 'bg-deep-900 text-white ring-deep-900' : 'bg-white text-slate-500 ring-slate-200'
             }`}>
-            {n === 0 ? translatePortalText('All') : `${n}+`}
+            {n === 0 ? translatePortalText('All scores') : translatePortalTemplate('Score {{count}} or more', { count: n })}
           </button>
         ))}
         <div className="ms-auto flex gap-2">
           <button onClick={() => setComposing(true)} className="btn-ghost !py-1.5 !px-3 !text-[11px]">
-            <Plus size={12} /> {translatePortalText('Log event')}
+            <Plus size={12} /> {translatePortalText('Report a problem')}
           </button>
           <button onClick={() => void sweep()} className="btn-ghost !py-1.5 !px-3 !text-[11px]">
-            <Radar size={12} /> {translatePortalText('Run provider detectors')}
+            <Radar size={12} /> {translatePortalText('Check providers now')}
           </button>
           <button onClick={() => void load()} className="btn-ghost !py-1.5 !px-3 !text-[11px]">
             <RefreshCw size={12} /> {translatePortalText('Refresh')}
@@ -173,7 +175,7 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
       {loading && rows.length === 0 && <div className="flex justify-center py-16"><Spinner /></div>}
       {!loading && rows.length === 0 && (
         <div className="rounded-2xl border border-dashed border-slate-200 py-14 text-center text-sm text-slate-400">
-          {translatePortalText('Nothing above this score. Lower the filter to see quieter signals.')}
+          {translatePortalText('No provider has a score this high. Pick a lower score above to see more.')}
         </div>
       )}
       {!loading && rows.length > 0 && visible.length === 0 && (
@@ -194,7 +196,7 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[14px] font-extrabold text-deep-900">{nameOf(p)}</p>
                 <p className="truncate text-xs text-slate-400">
-                  {p.onboarding?.providerType ? translatePortalText(p.onboarding.providerType.replace('_', ' ')) : ''}
+                  {p.onboarding?.providerType ? translatePortalText(p.onboarding.providerType.replace(/_/g, ' ')) : ''}
                   {(p.enforcement?.riskSignals ?? []).length
                     ? ` · ${(p.enforcement!.riskSignals ?? []).map(label).join(', ')}`
                     : ''}
@@ -203,20 +205,20 @@ export function ProviderScores({ onRows }: { onRows?: (rows: ProviderBalanceRow[
 
               <div className="text-end">
                 <p className={`font-display text-xl font-extrabold ${scoreTone(score, thresholds)}`}>{formatPortalNumber(score)}</p>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText('score')}</p>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400" title={translatePortalText('0 is no concern; the higher the number, the more serious.')}>{translatePortalText('Risk score')}</p>
               </div>
 
               <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${STATE_STYLE[state] ?? STATE_STYLE.good}`}>
-                {label(state)}
+                {financialStateLabel(state)}
               </span>
               {p.enforcement?.cashBlocked && (
                 <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600 ring-1 ring-rose-200">
-                  {translatePortalText('Cash withdrawn')}
+                  {translatePortalText('Cash payments stopped')}
                 </span>
               )}
 
               <button onClick={() => setActive(p._id)} className="btn-admin !py-1.5 !px-2.5 !text-[11px]">
-                {translatePortalText('Evidence')}
+                {translatePortalText('Why this score?')}
               </button>
             </motion.div>
           )
@@ -251,7 +253,7 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
       setRisk(assessment)
       setDismissed(dismissedEvents ?? [])
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load evidence'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load the details. Please try again.'), 'warn')
     }
   }
 
@@ -272,9 +274,9 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
     setBusy(true)
     try {
       await confirmAndRun({
-        title: translatePortalText('Dismiss this risk event?'),
-        body: `${event.detail}\n\n${translatePortalText('Dismissing it rescores the provider. Your reason is kept on the event.')}`,
-        confirmLabel: translatePortalText('Dismiss event'),
+        title: translatePortalText('Dismiss this report?'),
+        body: `${event.detail}\n\n${translatePortalText('The provider\'s risk score is worked out again without it. Your reason is saved with the report.')}`,
+        confirmLabel: translatePortalText('Dismiss report'),
         busyLabel: translatePortalText('Dismissing…'),
         input: {
           label: translatePortalText("Why is this not the provider's fault?"),
@@ -283,7 +285,7 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
           multiline: true,
           maxLength: 500,
         },
-        success: translatePortalText('Event dismissed and provider rescored'),
+        success: translatePortalText('Report dismissed and score updated'),
         run: async reason => {
           await riskApi.dismissEvent(event._id, reason.trim())
           if (providerId) await load(providerId)
@@ -295,7 +297,7 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
   }
 
   return (
-    <Modal open={!!providerId} onClose={onClose} title={`🛡️ ${translatePortalText('Risk evidence')}`}>
+    <Modal open={!!providerId} onClose={onClose} title={`🛡️ ${translatePortalText('Why this score?')}`}>
       {!risk ? (
         <div className="flex justify-center py-10"><Spinner /></div>
       ) : (
@@ -303,13 +305,13 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
           <div className="flex items-center gap-3 rounded-xl bg-sand p-3">
             <p className="font-display text-3xl font-extrabold text-deep-900">{formatPortalNumber(risk.score)}</p>
             <div className="min-w-0 flex-1">
-              <p className="text-[12px] font-bold text-deep-800">{label(risk.financialState)}</p>
+              <p className="text-[12px] font-bold text-deep-800">{financialStateLabel(risk.financialState)}</p>
               <p className="text-[11px] text-slate-500">
                 {risk.needsReview
-                  ? translatePortalText('Above the review line — a case has been opened.')
+                  ? translatePortalText('High enough to need a review — a case has been opened for an admin.')
                   : risk.cashShouldBeWithdrawn
-                    ? translatePortalText('Cash withdrawn. Online bookings continue.')
-                    : translatePortalText('No automatic restriction in force.')}
+                    ? translatePortalText('Cash payments are stopped. Customers can still book and pay online.')
+                    : translatePortalText('No limits are in place for this provider.')}
               </p>
             </div>
           </div>
@@ -317,7 +319,7 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
           {risk.breakdown.length > 0 && (
             <div>
               <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                {translatePortalText('What makes up the score')}
+                {translatePortalText('What adds up to this score')}
               </p>
               <div className="space-y-1">
                 {risk.breakdown
@@ -325,8 +327,8 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
                   .sort((a, b) => b.contribution - a.contribution)
                   .map(b => (
                     <div key={b.type} className="flex items-center justify-between gap-2 rounded-lg bg-sand px-2.5 py-1.5">
-                      <span className="text-[11px] text-slate-600">{formatPortalNumber(b.count)}× {label(b.type)}</span>
-                      <span className="text-[11px] font-bold text-deep-900">+{formatPortalNumber(b.contribution)}</span>
+                      <span className="text-[11px] text-slate-600">{label(b.type)} <span className="text-slate-400">× {formatPortalNumber(b.count)}</span></span>
+                      <span className="text-[11px] font-bold text-deep-900">{translatePortalTemplate('+{{count}} points', { count: b.contribution })}</span>
                     </div>
                   ))}
               </div>
@@ -335,16 +337,16 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
 
           <div>
             <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              {translatePortalText('Events')} ({formatPortalNumber(risk.events.length)})
+              {translatePortalText('Reports counted')} ({formatPortalNumber(risk.events.length)})
             </p>
             <div className="max-h-56 space-y-1.5 overflow-y-auto">
-              {risk.events.length === 0 && <p className="text-xs text-slate-400">{translatePortalText('No live events.')}</p>}
+              {risk.events.length === 0 && <p className="text-xs text-slate-400">{translatePortalText('No reports are counting toward the score.')}</p>}
               {risk.events.map(e => (
                 <div key={e._id} className="rounded-lg border border-slate-100 p-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] font-bold text-deep-800">
-                        {label(e.type)} <span className="font-normal text-slate-400">· {translatePortalText('weight')} {formatPortalNumber(e.weight)}</span>
+                        {label(e.type)} <span className="font-normal text-slate-400">· {translatePortalTemplate('+{{count}} points', { count: e.weight })}</span>
                       </p>
                       <p className="text-[11px] text-slate-600">{e.detail}</p>
                       <p className="text-[10px] text-slate-400">{formatPortalDate(new Date(e.createdAt), { dateStyle: 'medium', timeStyle: 'short' })}</p>
@@ -362,7 +364,7 @@ function EvidenceDrawer({ providerId, onClose }: { providerId: string | null; on
           {dismissed.length > 0 && (
             <div>
               <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                {translatePortalText('Dismissed — kept on the record, not counted')}
+                {translatePortalText('Dismissed reports — kept for the record, not counted')}
               </p>
               <div className="max-h-32 space-y-1 overflow-y-auto">
                 {dismissed.map(e => (
@@ -399,18 +401,18 @@ function LogEventModal({
     setBusy(true)
     try {
       const res = await riskApi.addEvent({ providerId, type, detail: detail.trim() })
-      toast(translatePortalText(`Recorded — score is now ${formatPortalNumber(res.data.risk.score)}`))
+      toast(translatePortalTemplate('Saved — the risk score is now {{score}}.', { score: res.data.risk.score }))
       setDetail('')
       onClose()
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not record the event'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'Could not save the report. Please try again.'), 'warn')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={`➕ ${translatePortalText('Log a risk event')}`}>
+    <Modal open={open} onClose={onClose} title={`➕ ${translatePortalText('Report a problem with a provider')}`}>
       <div className="space-y-3">
         <label className="block">
           <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText('Provider')}</span>
@@ -436,7 +438,7 @@ function LogEventModal({
         <button disabled={busy || !providerId || !detail.trim()}
           onClick={() => void submit()}
           className="btn-admin w-full !justify-center disabled:opacity-40">
-          {busy ? <Spinner /> : <Plus size={14} />} {translatePortalText('Record event')}
+          {busy ? <Spinner /> : <Plus size={14} />} {translatePortalText('Save report')}
         </button>
       </div>
     </Modal>

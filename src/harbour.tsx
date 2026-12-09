@@ -17,7 +17,7 @@
 // space instead of spinning with the hull.
 // ---------------------------------------------------------------------------
 import React from 'react'
-import { formatPortalNumber, translatePortalText, meterUnit } from './i18n/runtime'
+import { formatPortalNumber, isPortalArabic, meterUnit, translatePortalText } from './i18n/runtime'
 
 /* ══════════════════════════ liveries ══════════════════════════ */
 
@@ -640,7 +640,7 @@ export function HarbourChart({
   return (
     <div ref={containerRef} className={`harbour-scroll overflow-x-auto overflow-y-hidden ${className ?? ''}`}>
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMinYMid meet"
-      style={{ height: '100%', minWidth: '100%', aspectRatio: `${W} / ${H}` }}>
+      style={{ height: '100%', minWidth: '100%', aspectRatio: `${W} / ${H}`, direction: 'ltr' }}>
       <HarbourDefs />
 
       {/* ── the basin: deep water, shoaling towards the shore ── */}
@@ -724,7 +724,7 @@ export function HarbourChart({
 
       <text x={hasFuelDock ? W - 236 : W - 34} y="94" textAnchor="end" fill="rgba(90,74,46,.85)"
         fontSize="12" fontWeight="800" fontFamily="Sora" letterSpacing="1.4">
-        {(marinaName || 'MARINA').toUpperCase()}
+        {(marinaName || translatePortalText('MARINA')).toUpperCase()}
       </text>
 
       {/* ── the main walkway running the length of the basin ── */}
@@ -850,7 +850,7 @@ export function HarbourChart({
                     style={{ paintOrder: 'stroke', stroke: 'rgba(4,26,40,.8)', strokeWidth: 3.2 } as React.CSSProperties}>
                     {code(b)}
                     {boat ? ` · ${boat.boatName.length > 14 ? boat.boatName.slice(0, 13) + '…' : boat.boatName}` : ''}
-                    {!boat && b.maxLength != null ? ` · ${b.maxLength} m` : ''}
+                    {!boat && b.maxLength != null ? ` · ${formatPortalNumber(b.maxLength)} ${meterUnit()}` : ''}
                   </text>
 
                   {/* shore power live on the pedestal */}
@@ -967,16 +967,18 @@ export function HarbourChart({
         <circle cx="0" cy="0" r="19" fill="rgba(4,26,40,.4)" stroke="rgba(255,255,255,.4)" strokeWidth="1" />
         <path d="M0 -15 L4.4 0 L0 4 L-4.4 0 Z" fill="#fff" />
         <path d="M0 15 L4.4 0 L0 -4 L-4.4 0 Z" fill="rgba(255,255,255,.35)" />
-        <text x="0" y="-22" textAnchor="middle" fill="rgba(255,255,255,.8)" fontSize="8.5" fontWeight="800">N</text>
+        <text x="0" y="-22" textAnchor="middle" fill="rgba(255,255,255,.8)" fontSize="8.5" fontWeight="800">{isPortalArabic() ? 'ش' : 'N'}</text>
       </g>
       {/* Scale sits beside the compass rather than on the far right edge — on a
-          wide, scrolling basin the right edge may never be on screen. */}
+          wide, scrolling basin the right edge may never be on screen. The basin
+          is a schematic (slip size follows pontoon count, hulls are relative to
+          their slip), so the bar no longer claims a fixed "≈ 30 m". */}
       <g transform={`translate(100 ${BREAK_Y - 30})`} opacity="0.6">
         <line x1="0" y1="0" x2="86" y2="0" stroke="rgba(255,255,255,.75)" strokeWidth="1.8" />
         <line x1="0" y1="-4" x2="0" y2="4" stroke="rgba(255,255,255,.75)" strokeWidth="1.8" />
         <line x1="43" y1="-3" x2="43" y2="3" stroke="rgba(255,255,255,.55)" strokeWidth="1.4" />
         <line x1="86" y1="-4" x2="86" y2="4" stroke="rgba(255,255,255,.75)" strokeWidth="1.8" />
-        <text x="43" y="-8" textAnchor="middle" fill="rgba(255,255,255,.8)" fontSize="8.5" fontWeight="700">{translatePortalText('Approx.')} {formatPortalNumber(30)} {meterUnit()}</text>
+        <text x="43" y="-8" textAnchor="middle" fill="rgba(255,255,255,.8)" fontSize="8.5" fontWeight="700">{translatePortalText('Not to scale')}</text>
       </g>
     </svg>
     </div>

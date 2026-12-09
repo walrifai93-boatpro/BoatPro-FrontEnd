@@ -7,12 +7,13 @@ import {
   Waves, Sparkles, Check, Building2, User, Compass, Zap, ChevronDown, Ship, Phone } from 'lucide-react'
 import { toast, ToastStack, Modal, FieldWarning } from '../ui'
 import { ThemeToggle } from '../theme'
-import { useAuth, type PortalRole } from '../auth'
+import { useAuth, isMfaChallenge, type PortalRole } from '../auth'
+import type { ApiUser } from '../api'
 import { authApi, planInviteApi, setSessionPersistence } from '../api'
 import { getPendingInvite } from '../shared/pendingInvite'
 import { FakeFillButton, useFakeFillEnabled } from '../shared/FakeFillButton'
 import { fakeProvider, type FakeTrade } from '../shared/fakeFill'
-import { translatePortalText } from '../i18n/runtime'
+import { isPortalArabic, translatePortalText, translatePortalTemplate } from '../i18n/runtime'
 
 
 type Role = PortalRole
@@ -38,7 +39,7 @@ const ROLES: RoleCfg[] = [
     img: 'https://images.unsplash.com/photo-1559827260-dc66d52bef19?w=1100&q=75&auto=format&fit=crop',
     accent: 'from-ocean-500 to-ocean-300', btn: 'btn-primary', textGrad: 'text-gradient', bg: 'bg-hero-gradient',
     glow: '55,184,217', word: 'marina',
-    features: ['Live dock map & berth control', 'Reservations, billing & invoicing', 'Facilities, utilities & staff'],
+    features: ['Live dock map & berth control', 'Reservations, billing & invoicing', 'Staff, coupons & reports'],
     email: 'gary@azurebaymarina.com', blurb: 'Manage berths, reservations & harbor operations.',
   },
   {
@@ -67,9 +68,9 @@ const ROLES: RoleCfg[] = [
   },
 ]
 
-const DEST: Record<Role, string> = { marina: '/', fuel: '/fuel', maint: '/maint', boat: '/boat', admin: '/admin', agent: '/agent' }
+const DEST: Record<Role, string> = { marina: '/', fuel: '/fuel', maint: '/maint', admin: '/admin', agent: '/agent' }
 /** Which kind of sample business the Fake fill button invents for each portal. */
-const FAKE_TRADE: Partial<Record<Role, FakeTrade>> = { marina: 'marina', fuel: 'fuel', maint: 'maintenance', boat: 'boat' }
+const FAKE_TRADE: Partial<Record<Role, FakeTrade>> = { marina: 'marina', fuel: 'fuel', maint: 'maintenance' }
 /**
  * What the platform is, rather than invented metrics about it.
  *
@@ -109,7 +110,7 @@ const PORTAL_FOR_PROVIDER_TYPE: Record<string, Role | undefined> = {
 
 export default function Login() {
   const nav = useNavigate()
-  const { status, user, login, register } = useAuth()
+  const { status, user, login, completeMfaLogin, register } = useAuth()
 
   React.useEffect(() => {
     if (status === 'authed' && user) {
@@ -117,7 +118,6 @@ export default function Login() {
       else if (user.role === 'support_agent') nav('/agent', { replace: true })
       else if (user.role === 'fuel_provider' || user.role === 'fuel_worker') nav('/fuel', { replace: true })
       else if (user.role === 'maintenance_provider' || user.role === 'maintenance_worker') nav('/maint', { replace: true })
-      else if (user.role === 'boat_provider') nav('/boat', { replace: true })
       else nav('/', { replace: true })
     }
   }, [status, user, nav])
@@ -231,6 +231,80 @@ export default function Login() {
     finally { setForgotBusy(false) }
   }
 
+  /**
+   * Two-factor sign-in (admins and support agents, while the security policy
+   * requires it). The password was right; the server emailed a 6-digit code
+   * and handed back a short-lived `mfaToken` that is not a session. This step
+   * trades the two for one.
+   */
+  const [mfa, setMfa] = useState<{ token: string; emailHint: string } | null>(null)
+  const [mfaCode, setMfaCode] = useState('')
+  const [mfaBusy, setMfaBusy] = useState(false)
+  const [mfaResending, setMfaResending] = useState(false)
+  const [resendIn, setResendIn] = useState(0)
+  React.useEffect(() => {
+    if (!mfa || resendIn <= 0) return
+    const t = window.setTimeout(() => setResendIn(s => Math.max(0, s - 1)), 1000)
+    return () => window.clearTimeout(t)
+  }, [mfa, resendIn])
+
+  const errorCode = (err: unknown) => (err as { details?: { code?: string; retryAfter?: number; home?: string } } | null)?.details
+  const leaveMfa = () => { setMfa(null); setMfaCode(''); setResendIn(0) }
+
+  /** Where a finished sign-in lands, and what it says on the way in. */
+  const welcome = (loggedUser: ApiUser | undefined) => {
+    const targetRole: Role = loggedUser?.role === 'admin' ? 'admin' : loggedUser?.role === 'support_agent' ? 'agent' : role
+    const msg: Record<Role, string> = {
+      marina: 'Welcome back to the Marina Portal ⚓', fuel: 'Welcome back to the Fuel Portal ⛽',
+      maint: 'Welcome back to the Maintenance Portal 🔧',
+      admin: 'Welcome to the Super Admin Control Center 👑',
+      agent: 'Welcome to BoatPro Support',
+    }
+    toast(translatePortalText(msg[targetRole] || msg.admin))
+    nav(DEST[targetRole], { replace: true })
+  }
+
+  const submitMfa = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!mfa) return
+    const code = mfaCode.trim()
+    if (!/^\d{6}$/.test(code)) {
+      fe.fail({ mfaCode: 'Enter the 6-digit code from the email' })
+      return
+    }
+    setMfaBusy(true)
+    try {
+      welcome(await completeMfaLogin(mfa.token, code, role))
+    } catch (err) {
+      const details = errorCode(err)
+      // The pending sign-in is gone (expired, used up, or the account locked):
+      // the only way forward is the password again.
+      if (details?.code === 'MFA_EXPIRED' || details?.code === 'ACCOUNT_LOCKED') leaveMfa()
+      if (details?.code === 'MFA_CODE_INVALID') setMfaCode('')
+      toast(translatePortalText(err instanceof Error ? err.message : 'Could not verify the code'), 'warn')
+    } finally {
+      setMfaBusy(false)
+    }
+  }
+
+  const resendMfa = async () => {
+    if (!mfa || resendIn > 0 || mfaResending) return
+    setMfaResending(true)
+    try {
+      const res = await authApi.resendLoginMfa(mfa.token)
+      setResendIn(res.data.resendAvailableIn || 60)
+      setMfaCode(res.devCode ?? '') // dev-only convenience, never present in production
+      toast(translatePortalText('A new code is on its way'))
+    } catch (err) {
+      const details = errorCode(err)
+      if (details?.code === 'MFA_RESEND_COOLDOWN') setResendIn(details.retryAfter || 60)
+      else if (details?.code === 'MFA_EXPIRED' || details?.code === 'MFA_RESEND_LIMIT') leaveMfa()
+      toast(translatePortalText(err instanceof Error ? err.message : 'Could not send a new code'), 'warn')
+    } finally {
+      setMfaResending(false)
+    }
+  }
+
   const sendSignupCode = async () => {
     const addr = email.trim().toLowerCase()
     setOtpSending(true)
@@ -239,7 +313,8 @@ export default function Login() {
       setOtpSentTo(addr)
       setOtpCode(res.devCode ?? '') // dev-only convenience, never present in production
       clearErr('emailOtpCode')
-      toast(translatePortalText(`We emailed a 6-digit code to ${addr}`))
+      // A template, so the Arabic console translates it: the address made it a new string every time.
+      toast(translatePortalTemplate('We emailed a 6-digit code to {{email}}', { email: addr }))
     } catch (err) {
       const result = fe.capture(err)
       const msg = submitFailureMessage(result, err)
@@ -300,18 +375,30 @@ export default function Login() {
         toast(translatePortalText(`Welcome to BoatPro, ${org || 'new provider'} — account created 🎉`))
         nav(DEST[role], { replace: true })
       } else {
-        const loggedUser = await login(email.trim(), pw, role)
-        const targetRole: Role = loggedUser?.role === 'admin' ? 'admin' : loggedUser?.role === 'support_agent' ? 'agent' : role
-        const msg: Record<Role, string> = {
-          marina: 'Welcome back to the Marina Portal ⚓', fuel: 'Welcome back to the Fuel Portal ⛽',
-          maint: 'Welcome back to the Maintenance Portal 🔧', boat: 'Welcome back to the Boat Provider Portal 🚤',
-          admin: 'Welcome to the Super Admin Control Center 👑',
-          agent: 'Welcome to BoatPro Support',
+        const outcome = await login(email.trim(), pw, role)
+        if (isMfaChallenge(outcome)) {
+          setMfa({ token: outcome.mfaToken, emailHint: outcome.emailHint })
+          setMfaCode(outcome.devCode ?? '') // dev-only convenience, never present in production
+          setResendIn(60)
+          fe.clear()
+          return
         }
-        toast(translatePortalText(msg[targetRole] || msg.admin))
-        nav(DEST[targetRole], { replace: true })
+        welcome(outcome)
       }
     } catch (err) {
+      /* 403s are rewritten to a generic "no permission" by the API layer, which
+         for this one would hide the actual reason: the network, not the account. */
+      if (errorCode(err)?.code === 'IP_NOT_ALLOWED') {
+        toast(translatePortalText('Admin sign-in is not allowed from this network'), 'warn')
+        return
+      }
+      // A customer, boat provider or crew account: it has an app, not a console. Same 403 rewrite.
+      if (errorCode(err)?.code === 'WRONG_APP') {
+        toast(translatePortalText(errorCode(err)?.home === 'customer'
+          ? 'This is a customer account. Sign in with the BoatPro customer app instead.'
+          : 'This is a provider account. Sign in with the BoatPro provider app instead.'), 'warn')
+        return
+      }
       /**
        * This used to pin every failure to the email field, so a wrong password —
        * or a server being down — put a red ring around a perfectly good address
@@ -364,7 +451,7 @@ export default function Login() {
 
       <div className="relative z-10 mx-auto grid min-h-screen max-w-6xl items-center gap-12 px-5 py-10 lg:grid-cols-[1.05fr_1fr]">
         {/* ══════════ LEFT — brand story ══════════ */}
-        <motion.div initial={{ opacity: 0, x: -28 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.6 }} className="hidden text-white lg:block">
+        <motion.div initial={{ opacity: 0, x: isPortalArabic() ? 28 : -28 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.6 }} className="hidden text-white lg:block">
           <div className="mb-9 flex items-center gap-3">
             <div className="relative">
               <img src="logo.png" alt={translatePortalText("BoatPro")} className="h-14 w-14 object-contain drop-shadow-[0_0_22px_rgba(255,255,255,0.35)]" onError={e => ((e.target as HTMLImageElement).style.display = 'none')} />
@@ -492,7 +579,7 @@ export default function Login() {
                   <p className="text-[12px] font-extrabold text-amber-800">{translatePortalText("You’re joining on an invited plan")}</p>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-amber-700">
                     {translatePortalText("Create your account and your plan is applied automatically — code")}{' '}
-                    <code className="font-extrabold">{pendingInvite}</code>
+                    <code dir="ltr" className="font-extrabold">{pendingInvite}</code>
                   </p>
                 </div>
               )}
@@ -519,6 +606,55 @@ export default function Login() {
                 )}
               </div>
 
+              {mfa ? (
+                <form onSubmit={submitMfa} className="mt-5 space-y-4">
+                  <div className="rounded-xl bg-emerald-50 px-3.5 py-3 ring-1 ring-emerald-100 dark:bg-emerald-500/10 dark:ring-emerald-500/20">
+                    <p className="flex items-center gap-2 text-[13px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                      <ShieldCheck size={15} /> {translatePortalText('Check your email')}
+                    </p>
+                    <p className="mt-1 text-[12px] leading-relaxed text-emerald-700 dark:text-emerald-200/80">
+                      {translatePortalText('We sent a 6-digit sign-in code to')}{' '}
+                      <span dir="ltr" className="font-bold">{mfa.emailHint}</span>.{' '}
+                      {translatePortalText('It expires in 10 minutes.')}
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="label" htmlFor="mfa-code">{translatePortalText('Sign-in code')}</label>
+                    <div className="relative">
+                      <Lock size={15} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input {...fe.field('mfaCode')} id="mfa-code" autoFocus required inputMode="numeric" autoComplete="one-time-code" maxLength={6} dir="ltr"
+                        value={mfaCode} onChange={e => { setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6)); clearErr('mfaCode') }} placeholder="123456"
+                        className={`input ps-10 text-lg font-bold tracking-[0.4em] ${fieldErrors.mfaCode ? '!border-rose-400 !ring-2 !ring-rose-100' : ''}`} />
+                    </div>
+                    <AnimatePresence>{fieldErrors.mfaCode && <FieldWarning>{fieldErrors.mfaCode}</FieldWarning>}</AnimatePresence>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span>{translatePortalText("Didn't get it? Check spam, or")}</span>
+                      <button type="button" onClick={() => void resendMfa()} disabled={resendIn > 0 || mfaResending}
+                        className="font-bold text-ocean-600 hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline">
+                        {mfaResending
+                          ? translatePortalText('Sending…')
+                          : resendIn > 0
+                            ? `${translatePortalText('Resend code in')} ${Math.floor(resendIn / 60)}:${String(resendIn % 60).padStart(2, '0')}`
+                            : translatePortalText('Resend code')}
+                      </button>
+                    </div>
+                  </div>
+
+                  <motion.button whileTap={{ scale: 0.97 }} type="submit" disabled={mfaBusy || mfaCode.length !== 6}
+                    className={`${active.btn} w-full !justify-center !py-3 !text-sm disabled:opacity-70`}>
+                    {mfaBusy ? (
+                      <span className="flex items-center gap-2"><span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> {translatePortalText('Verifying…')}</span>
+                    ) : (
+                      <>{translatePortalText('Verify and sign in')} <ArrowRight size={16} /></>
+                    )}
+                  </motion.button>
+
+                  <button type="button" onClick={leaveMfa} className="w-full text-center text-xs font-bold text-slate-500 hover:text-deep-900 hover:underline">
+                    {translatePortalText('← Back to sign in')}
+                  </button>
+                </form>
+              ) : (
               <form onSubmit={submit} className="mt-5 space-y-4">
                 <AnimatePresence initial={false}>
                   {mode === 'signup' && (
@@ -591,7 +727,7 @@ export default function Login() {
                       <label className="label">{translatePortalText("Email verification code")}</label>
                       <div className="relative">
                         <ShieldCheck size={15} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                        <input {...fe.field('emailOtpCode')} required inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+                        <input {...fe.field('emailOtpCode')} required inputMode="numeric" autoComplete="one-time-code" maxLength={6} dir="ltr"
                           value={otpCode} onChange={e => { setOtpCode(e.target.value.replace(/\D/g, '')); clearErr('emailOtpCode') }} placeholder="123456"
                           className={`input ps-10 tracking-[0.3em] ${fieldErrors.emailOtpCode ? '!border-rose-400 !ring-2 !ring-rose-100' : ''}`} />
                       </div>
@@ -665,6 +801,7 @@ export default function Login() {
                   )}
                 </motion.button>
               </form>
+              )}
 
               {/*
                 An "or continue with" divider sat here over two buttons —
@@ -695,7 +832,7 @@ export default function Login() {
               three characters it saves. "Privacy" is an anchor for the same
               reason as the one on the consent line above. */}
           <p className="mt-5 flex items-center justify-center gap-2 text-center text-[11px] text-white/65">
-            <User size={12} /> © {new Date().getFullYear()} HarborLink · BoatPro · {translatePortalText("Provider Console")} ·{' '}
+            <User size={12} /> © {new Date().getFullYear()} <a href="https://boatpro.club" target="_blank" rel="noopener noreferrer" className="hover:text-white">BoatPro</a> · {translatePortalText("Provider Console")} ·{' '}
             <a href="privacy.html" target="_blank" rel="noopener noreferrer" className="underline hover:text-white/70">{translatePortalText("Privacy")}</a>
           </p>
         </motion.div>
@@ -710,8 +847,8 @@ export default function Login() {
           </div>
         ) : (
           <div className="space-y-3">
-            <p className="text-xs text-slate-400">{translatePortalText("Enter the code sent to ")}{forgotEmail} {translatePortalText("and choose a new password.")}</p>
-            <input className="input" value={forgotCode} onChange={e => setForgotCode(e.target.value)} placeholder={translatePortalText("Reset code")} />
+            <p className="text-xs text-slate-400">{translatePortalText("Enter the code sent to ")}<bdi dir="ltr">{forgotEmail}</bdi> {translatePortalText("and choose a new password.")}</p>
+            <input className="input" dir="ltr" value={forgotCode} onChange={e => setForgotCode(e.target.value)} placeholder={translatePortalText("Reset code")} />
             <input type="password" className="input" value={forgotNewPw} onChange={e => setForgotNewPw(e.target.value)} placeholder={translatePortalText("New password")} />
             <button onClick={submitReset} disabled={forgotBusy} className="btn-primary w-full !justify-center disabled:opacity-70">{translatePortalText(forgotBusy ? 'Resetting…' : 'Reset password')}</button>
           </div>

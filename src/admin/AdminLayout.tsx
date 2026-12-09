@@ -1,19 +1,21 @@
-import React, { useEffect, useState } from 'react'
-import { NavLink, useOutlet, useLocation, useNavigate } from 'react-router-dom'
+import React, { useEffect, useRef, useState } from 'react'
+import { Navigate, NavLink, useOutlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  LayoutDashboard, Users, BadgeCheck, Sailboat, CalendarCheck2, Landmark, Percent, Ticket,
+  LayoutDashboard, Users, BadgeCheck, Sailboat, CalendarCheck2, Landmark, Percent, Ticket, TicketPercent,
   Star, Headset, BarChart3, Siren, Bot, Search, Menu, X, Plus, Radar, LogOut, Bell, Crown,
   Anchor, Fuel, Wrench, ShoppingBag, ShieldCheck, ChevronDown, LayoutGrid, ClipboardList, TrendingUp, CalendarDays, FileCheck2,
-  ShieldAlert, Sparkles, Megaphone, FlaskConical, Tags } from 'lucide-react'
+  ShieldAlert, Sparkles, Megaphone, FlaskConical, Rocket, Tags, UserCog, Eye, History, Layers, GraduationCap } from 'lucide-react'
 import { avatar } from './adminData'
+import { adminRouteAllowed, adminRouteViewOnly, firstAllowedAdminRoute, useAdminPermissions } from './adminAccess'
+import type { AdminAccess } from '../api/adminTeam'
 import { fileUrl } from '../api'
 import { ToastStack, toast } from '../ui'
 import { ConfirmHost, RouteProgressBar } from '../async'
 import { ThemeToggle } from '../theme'
 import { LanguageToggle } from '../i18n/LanguageToggle'
-import { localizedField, translatePortalText  , formatPortalDate, formatPortalNumber, formatPortalTime, isPortalArabic} from '../i18n/runtime'
+import { localizedField, translatePortalText, translatePortalTemplate, formatPortalDate, formatPortalNumber, formatPortalTime, isPortalArabic} from '../i18n/runtime'
 import { adminPortalApi, ApiNotification } from '../api'
 import { getSocket, onSocket } from '../socket'
 
@@ -34,6 +36,8 @@ const NAV: NavPanel[] = [
       // providers are charged, including the queue of requests to switch model.
       { to: '/admin/payments', label: 'Payments & Payouts', icon: Landmark },
       { to: '/admin/subscriptions', label: 'Packages & Pricing', icon: Percent },
+      // Plan codes give providers a lower plan price or commission; booking codes are each business's own.
+      { to: '/admin/coupons', label: 'Coupons & plan codes', icon: TicketPercent },
       // Risk sits with the money because that is what it protects: the score is
       // built from cash disputes, overdue commission and chargebacks.
       { to: '/admin/risk', label: 'Risk & Fraud', icon: ShieldAlert },
@@ -43,19 +47,26 @@ const NAV: NavPanel[] = [
       // The platform desk. Every role can open a thread to it, so somebody has to
       // be able to open the queue — which, until this entry existed, nobody could.
       { to: '/admin/support', label: 'Inbox & Support', icon: Headset },
-      { to: '/admin/support-agents', label: 'Support Team & Access', icon: Users },
+      { to: '/admin/support-agents', label: 'Support Agents', icon: Users },
+      // Head-office staff (marketing, revenue, operations…) and the pages and
+      // actions each may use. Owners only — see adminAccess.ts.
+      { to: '/admin/team', label: 'Team & Access', icon: UserCog },
+      // Who approved, refunded or suspended what — the audit trail. Owners only.
+      { to: '/admin/activity', label: 'Activity Log', icon: History },
       { to: '/admin/notifications', label: 'Notification Center', icon: Bell },
       { to: '/admin/emergency', label: 'Emergency Monitor', icon: Siren },
       { to: '/admin/ai', label: 'AI Management', icon: Bot },
       { to: '/admin/users', label: 'User Management', icon: Users },
-      { to: '/admin/security', label: 'Security & Auth', icon: ShieldCheck },
+      { to: '/admin/security', label: 'Security & Sign-in', icon: ShieldCheck },
       // What every provider type must upload to sign up. Site-wide, so it sits
       // here rather than being repeated under each provider panel.
       { to: '/admin/required-documents', label: 'Required Documents', icon: FileCheck2 },
       // The curated vessel / trip / equipment lists and the providers' requests to extend them.
-      { to: '/admin/taxonomy', label: 'Vessel & Trip Types', icon: Tags },
+      { to: '/admin/taxonomy', label: 'Boat & Trip Categories', icon: Tags },
       // Helpers for manual testing, such as the Fake fill button on signup forms.
       { to: '/admin/testing-tools', label: 'Testing Tools', icon: FlaskConical },
+      // Pre-launch "Coming soon" mode for the customer app: browse only, no bookings or payments.
+      { to: '/admin/launch-mode', label: 'Launch Mode', icon: Rocket },
     ],
   },
   {
@@ -69,7 +80,7 @@ const NAV: NavPanel[] = [
       { to: '/admin/boat/commission-revenue', label: 'Revenue by Commission', icon: Landmark },
       { to: '/admin/boat/package-revenue', label: 'Revenue by Packages', icon: Ticket },
       { to: '/admin/boat/reviews', label: 'Reviews', icon: Star },
-      { to: '/admin/boat/kyc', label: 'KYC & Verification', icon: ShieldCheck },
+      { to: '/admin/boat/kyc', label: 'ID & Document Checks', icon: ShieldCheck },
       { to: '/admin/boat/approvals', label: 'Boat Approvals', icon: Sailboat },
       { to: '/admin/boat/analytics', label: 'Performance', icon: TrendingUp },
     ],
@@ -85,7 +96,7 @@ const NAV: NavPanel[] = [
       { to: '/admin/marina/commission-revenue', label: 'Revenue by Commission', icon: Landmark },
       { to: '/admin/marina/package-revenue', label: 'Revenue by Packages', icon: Ticket },
       { to: '/admin/marina/reviews', label: 'Reviews', icon: Star },
-      { to: '/admin/marina/kyc', label: 'KYC & Verification', icon: ShieldCheck },
+      { to: '/admin/marina/kyc', label: 'ID & Document Checks', icon: ShieldCheck },
       { to: '/admin/marina/analytics', label: 'Performance', icon: TrendingUp },
     ],
   },
@@ -100,7 +111,7 @@ const NAV: NavPanel[] = [
       { to: '/admin/fuel/commission-revenue', label: 'Revenue by Commission', icon: Landmark },
       { to: '/admin/fuel/package-revenue', label: 'Revenue by Packages', icon: Ticket },
       { to: '/admin/fuel/reviews', label: 'Reviews', icon: Star },
-      { to: '/admin/fuel/kyc', label: 'KYC & Verification', icon: ShieldCheck },
+      { to: '/admin/fuel/kyc', label: 'ID & Document Checks', icon: ShieldCheck },
       { to: '/admin/fuel/analytics', label: 'Performance', icon: TrendingUp },
     ],
   },
@@ -108,6 +119,8 @@ const NAV: NavPanel[] = [
     panel: 'Maintenance', icon: Wrench, accent: 'from-violet-400 to-indigo-500', items: [
       { to: '/admin/maintenance/providers', label: 'Provider Directory', icon: LayoutGrid, roleCount: 'maintenance_provider' },
       { to: '/admin/maintenance/addon-requests', label: 'Add-On Requests', icon: Sparkles },
+      // Normal maintenance, boat ramps and whatever the admin adds — each with its own plans, add-ons, menu and workers.
+      { to: '/admin/maintenance/categories', label: 'Service Categories', icon: Layers },
       { to: '/admin/maintenance/listings', label: 'Service Catalog', icon: Wrench },
       { to: '/admin/maintenance/bookings', label: 'Work Orders', icon: ClipboardList },
       { to: '/admin/maintenance/workers', label: 'Worker Requests', icon: Users, workerCount: 'maintenance' },
@@ -115,19 +128,29 @@ const NAV: NavPanel[] = [
       { to: '/admin/maintenance/commission-revenue', label: 'Revenue by Commission', icon: Landmark },
       { to: '/admin/maintenance/package-revenue', label: 'Revenue by Packages', icon: Ticket },
       { to: '/admin/maintenance/reviews', label: 'Reviews', icon: Star },
-      { to: '/admin/maintenance/kyc', label: 'KYC & Verification', icon: ShieldCheck },
+      { to: '/admin/maintenance/kyc', label: 'ID & Document Checks', icon: ShieldCheck },
       { to: '/admin/maintenance/analytics', label: 'Performance', icon: TrendingUp },
     ],
   },
 
   {
-    panel: 'Users (Customer)', icon: Users, accent: 'from-rose-400 to-pink-500', items: [
-      { to: '/admin/customers', label: 'Customers', icon: ShoppingBag },
+    panel: 'Customers', icon: Users, accent: 'from-rose-400 to-pink-500', items: [
+      { to: '/admin/customers', label: 'Customer List', icon: ShoppingBag },
       { to: '/admin/customer/bookings', label: 'Customer Bookings', icon: CalendarCheck2 },
       { to: '/admin/customer/reviews', label: 'Customer Reviews', icon: Star },
     ],
   },
 ]
+
+/** The sidebar as this admin sees it: only pages they hold, empty sections dropped. */
+function navFor(access: AdminAccess | null): NavPanel[] {
+  return NAV
+    .map(g => ({ ...g, items: g.items.filter(it => adminRouteAllowed(it.to, access)) }))
+    .filter(g => g.items.length > 0)
+}
+
+/** Every console page in sidebar order — where a member without the dashboard lands. */
+const NAV_ORDER = NAV.flatMap(g => g.items.map(it => it.to))
 
 function NavGroup({ panel, isOpen, onToggle, onClose, pendingRoleCounts, pendingWorkerCounts, pendingStationApprovals, pendingMarinaApprovals, pendingMaintShopApprovals }: { panel: NavPanel; isOpen: boolean; onToggle: () => void; onClose: () => void; pendingRoleCounts: Record<string, number>; pendingWorkerCounts: Record<string, number>; pendingStationApprovals: number; pendingMarinaApprovals: number; pendingMaintShopApprovals: number }) {
   const loc = useLocation()
@@ -216,8 +239,11 @@ function formatUptime(seconds: number): string {
 
 function Sidebar({ open, desktopOpen, onClose, onDesktopClose, pendingRoleCounts, pendingWorkerCounts, pendingStationApprovals, pendingMarinaApprovals, pendingMaintShopApprovals }: { open: boolean; desktopOpen: boolean; onClose: () => void; onDesktopClose: () => void; pendingRoleCounts: Record<string, number>; pendingWorkerCounts: Record<string, number>; pendingStationApprovals: number; pendingMarinaApprovals: number; pendingMaintShopApprovals: number }) {
   const loc = useLocation()
+  const { adminAccess } = useAuth()
+  const access = useAdminPermissions()
+  const nav = navFor(adminAccess)
   const activePanel = () => {
-    const p = NAV.find(g => g.items.some(it => it.to === '/admin' ? loc.pathname === '/admin' : loc.pathname.startsWith(it.to)))
+    const p = nav.find(g => g.items.some(it => it.to === '/admin' ? loc.pathname === '/admin' : loc.pathname.startsWith(it.to)))
     return p?.panel ?? 'Platform Overview'
   }
   const [openPanel, setOpenPanel] = useState<string>(activePanel())
@@ -237,7 +263,7 @@ function Sidebar({ open, desktopOpen, onClose, onDesktopClose, pendingRoleCounts
           </div>
           <div>
             <p className="font-display text-xl font-extrabold leading-tight tracking-wide text-white drop-shadow-sm">{translatePortalText("BoatPro")}</p>
-            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-300">{translatePortalText("Super Admin")}</p>
+            <p className="max-w-[150px] truncate text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-300">{access.loaded && !access.isOwner ? translatePortalText(access.department || 'BoatPro Team') : translatePortalText("Super Admin")}</p>
           </div>
           <button className="ms-auto lg:hidden text-white/60 hover:text-white" onClick={onClose}><X size={20} /></button>
           <button className="ms-auto hidden lg:block text-white/60 hover:text-white" onClick={onDesktopClose}><X size={20} /></button>
@@ -261,10 +287,16 @@ function Sidebar({ open, desktopOpen, onClose, onDesktopClose, pendingRoleCounts
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 pb-4">
-          {NAV.map(g => (
+          {nav.map(g => (
             <NavGroup key={g.panel} panel={g} isOpen={openPanel === g.panel} pendingRoleCounts={pendingRoleCounts} pendingWorkerCounts={pendingWorkerCounts} pendingStationApprovals={pendingStationApprovals} pendingMarinaApprovals={pendingMarinaApprovals} pendingMaintShopApprovals={pendingMaintShopApprovals}
               onToggle={() => setOpenPanel(p => p === g.panel ? '' : g.panel)} onClose={onClose} />
           ))}
+          {/* One page, so a plain link rather than a panel that opens onto a single item. */}
+          <NavLink to="/admin/training" onClick={onClose}
+            className={({ isActive }) => `mt-2 flex items-center gap-2.5 rounded-xl border-t border-white/10 px-3 py-2.5 text-[12px] font-extrabold uppercase tracking-wide transition ${isActive ? 'bg-white/12 text-white' : 'text-white/65 hover:text-white/90'}`}>
+            <span className="grid h-6 w-6 place-items-center rounded-lg bg-gradient-to-br from-amber-300 to-orange-400 text-[#041410] shadow-sm"><GraduationCap size={13} /></span>
+            <span className="flex-1 text-start">{translatePortalText('Training & tutorials')}</span>
+          </NavLink>
         </nav>
 
         <div className="mx-4 mb-4 rounded-2xl bg-white/8 p-3.5 backdrop-blur border border-white/10">
@@ -276,12 +308,12 @@ function Sidebar({ open, desktopOpen, onClose, onDesktopClose, pendingRoleCounts
                   the old "99.98%" implied a measured service level that nothing
                   computes, and "42 errors/24h" had no error store behind it. */}
               <p className="font-display text-sm font-extrabold leading-tight">
-                {pulse ? `${formatPortalNumber(pulse.onlineNow)} ${translatePortalText('online now')}` : '—'}
+                {pulse ? translatePortalTemplate('{{count}} people online now', { count: formatPortalNumber(pulse.onlineNow) }) : '—'}
               </p>
               <p className="text-[11px] text-white/60">
                 {pulse
-                  ? `${translatePortalText('API up')} ${formatUptime(pulse.processUptimeSeconds)}${pulse.pendingApprovals > 0 ? ` · ${formatPortalNumber(pulse.pendingApprovals)} ${translatePortalText('awaiting approval')}` : ''}`
-                  : translatePortalText('Connecting…')}
+                  ? `${translatePortalTemplate('Server running for {{time}}', { time: formatUptime(pulse.processUptimeSeconds) })}${pulse.pendingApprovals > 0 ? ` · ${translatePortalTemplate('{{count}} waiting for approval', { count: formatPortalNumber(pulse.pendingApprovals) })}` : ''}`
+                  : translatePortalText('Connecting to the server…')}
               </p>
             </div>
           </div>
@@ -314,13 +346,16 @@ function timeAgo(iso: string) {
   }
   if (s < 60) return `${s}s ago`
   if (s < 3600) return `${Math.floor(s / 60)} min ago`
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
-  return `${Math.floor(s / 86400)} d ago`
+  if (s < 86400) return `${Math.floor(s / 3600)} hr ago`
+  return `${Math.floor(s / 86400)} days ago`
 }
 
 function useAdminNotifications() {
   const [items, setItems] = useState<ApiNotification[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
+  /** The drawer's current rows, readable from the socket handler without re-subscribing. */
+  const itemsRef = useRef<ApiNotification[]>([])
+  itemsRef.current = items
   const refresh = () => adminPortalApi.notifications({ limit: 30 }, { silent: true }).then(res => {
     setItems(res.data.items); setUnreadCount(res.data.unreadCount)
   }).catch(() => {})
@@ -340,9 +375,24 @@ function useAdminNotifications() {
   // fraud alert to an admin at a desk: they hold no push token, so before this
   // the alert waited on the poll above.
   useEffect(() => {
-    const off = onSocket('notification:new', (payload: ApiNotification) => {
-      if (!payload?.id) return
-      setItems(prev => (prev.some(n => n.id === payload.id) ? prev : [payload, ...prev].slice(0, 30)))
+    // Two emitters, two shapes: `notifyUser` sends the saved document
+    // (`toJSON()` — `_id`, no `id`), alert routing sends `{ id, type, title,
+    // body, data }` with no `_id`, `isRead` or `createdAt`. This used to require
+    // `id`, so every `notifyUser` alert was dropped until the next poll, and the
+    // ones that did arrive had no `_id` for their key or for "mark read".
+    const off = onSocket('notification:new', (payload: Partial<ApiNotification>) => {
+      const id = payload?._id || payload?.id
+      if (!id) return
+      const item: ApiNotification = {
+        ...(payload as ApiNotification),
+        _id: id,
+        id,
+        isRead: payload.isRead ?? false,
+        createdAt: payload.createdAt || new Date().toISOString(),
+      }
+      // Only a notification not already in the drawer is a new unread one.
+      if (itemsRef.current.some(n => n._id === id)) return
+      setItems(prev => (prev.some(n => n._id === id) ? prev : [item, ...prev].slice(0, 30)))
       setUnreadCount(n => n + 1)
     })
     // A reconnect means an unknown span offline, so re-read rather than trust
@@ -353,24 +403,42 @@ function useAdminNotifications() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const markAllRead = () => adminPortalApi.markAllNotificationsRead().then(refresh).catch(() => {})
+  // Resolves to whether the server took it, so the drawer's toast can say so —
+  // it used to announce "marked as read" before the request had even answered.
+  const markAllRead = () => adminPortalApi.markAllNotificationsRead().then(() => { void refresh(); return true }).catch(() => false)
   const markRead = (id: string) => adminPortalApi.markNotificationRead(id).then(refresh).catch(() => {})
   return { items, unreadCount, markAllRead, markRead }
 }
 
 // ── DRAWERS ──
-function NotifDrawer({ open, onClose, items, onMarkAllRead, onMarkRead }: { open: boolean; onClose: () => void; items: ApiNotification[]; onMarkAllRead: () => void; onMarkRead: (id: string) => void }) {
+function NotifDrawer({ open, onClose, items, onMarkAllRead, onMarkRead }: { open: boolean; onClose: () => void; items: ApiNotification[]; onMarkAllRead: () => Promise<boolean>; onMarkRead: (id: string) => void }) {
   const tones: any = { info: 'bg-teal-50 text-teal-600', success: 'bg-emerald-50 text-emerald-600', warn: 'bg-amber-50 text-amber-600', danger: 'bg-rose-50 text-rose-600' }
+  const nav = useNavigate()
+  const [marking, setMarking] = useState(false)
+  const markAll = async () => {
+    if (marking) return
+    setMarking(true)
+    const ok = await onMarkAllRead()
+    setMarking(false)
+    toast(translatePortalText(ok ? 'All notifications marked as read' : 'Could not mark notifications as read'), ok ? undefined : 'warn')
+  }
+  /** Alerts that carry an in-console link (fraud sweeps send `/admin/risk`) open it. */
+  const open_ = (n: ApiNotification) => {
+    if (!n.isRead) onMarkRead(n._id)
+    const raw = n.data?.link
+    const link = typeof raw === 'string' ? raw : ''
+    if (link.startsWith('/admin')) { onClose(); nav(link) }
+  }
   return (
     <AnimatePresence>
       {open && (<>
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[80] bg-deep-950/40 backdrop-blur-sm" onClick={onClose} />
-        <motion.aside initial={{ x: 420 }} animate={{ x: 0 }} exit={{ x: 420 }} transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+        <motion.aside initial={{ x: isPortalArabic() ? -420 : 420 }} animate={{ x: 0 }} exit={{ x: isPortalArabic() ? -420 : 420 }} transition={{ type: 'spring', damping: 30, stiffness: 300 }}
           className="fixed end-0 top-0 z-[85] flex h-full w-full max-w-md flex-col bg-white shadow-lift">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <h3 className="font-display text-lg font-bold">🛡️ {translatePortalText('Platform Notifications')}</h3>
             <div className="flex gap-2">
-              <button className="btn-ghost !py-1.5 !px-3 text-xs" onClick={() => { onMarkAllRead(); toast(translatePortalText('All notifications marked as read')) }}>{translatePortalText('Mark all read')}</button>
+              <button className="btn-ghost !py-1.5 !px-3 text-xs disabled:opacity-50" disabled={marking || items.every(n => n.isRead)} onClick={() => void markAll()}>{translatePortalText('Mark all read')}</button>
               <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-100"><X size={18} /></button>
             </div>
           </div>
@@ -380,7 +448,7 @@ function NotifDrawer({ open, onClose, items, onMarkAllRead, onMarkRead }: { open
               const meta = notifMeta(n.type)
               return (
                 <motion.div key={n._id} initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.04 }}
-                  onClick={() => !n.isRead && onMarkRead(n._id)}
+                  onClick={() => open_(n)}
                   className={`flex gap-3 rounded-2xl border p-3.5 transition hover:shadow-soft cursor-pointer ${!n.isRead ? 'border-emerald-100 bg-emerald-50/40' : 'border-slate-100 bg-white'}`}>
                   <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-lg ${tones[meta.tone]}`}>{meta.icon}</span>
                   <div className="min-w-0">
@@ -400,12 +468,15 @@ function NotifDrawer({ open, onClose, items, onMarkAllRead, onMarkRead }: { open
 
 function QuickDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const nav = useNavigate()
-  const acts = [
-    { icon: '🗓️', label: 'Customer Bookings', to: '/admin/customer/bookings' }, { icon: '👤', label: 'Create User', to: '/admin/users' },
-    { icon: '💵', label: 'Run Settlement', to: '/admin/payments?tab=payouts' },
+  const { adminAccess } = useAuth()
+  const acts = ([
+    // Was "Create User": the users screen has no create form, so the tile
+    // promised an action it only navigated past.
+    { icon: '🗓️', label: 'Customer Bookings', to: '/admin/customer/bookings' }, { icon: '👤', label: 'User Management', to: '/admin/users' },
+    { icon: '💵', label: 'Pay Providers', to: '/admin/payments?tab=payouts' },
     { icon: '⛵', label: 'Boat Providers', to: '/admin/boat/providers' }, { icon: '⚓', label: 'Marina Providers', to: '/admin/marina/providers' },
     { icon: '🛍️', label: 'Customers', to: '/admin/customers' }, { icon: '📊', label: 'View Reports', to: '/admin/reports' },
-  ]
+  ]).filter(a => adminRouteAllowed(a.to, adminAccess))
   return (
     <AnimatePresence>
       {open && (<>
@@ -439,14 +510,14 @@ function Splash() {
           <Crown size={44} />
         </motion.div>
         <p className="font-display text-4xl font-extrabold tracking-tight text-white drop-shadow-md">
-          {'Super Admin'.split('').map((ch, i) => (
+          {isPortalArabic() ? translatePortalText('Super Admin') : 'Super Admin'.split('').map((ch, i) => (
             <span key={i} className="splash-letter inline-block" style={{ animationDelay: `${0.1 + i * 0.05}s` }}>{ch === ' ' ? ' ' : ch}</span>
           ))}
         </p>
         <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.8 }}
           className="mt-1 text-xs font-bold uppercase tracking-[0.35em] text-emerald-300">{translatePortalText("BoatPro Control Center")}</motion.p>
         <motion.div initial={{ scaleX: 0 }} animate={{ scaleX: 1 }} transition={{ delay: 0.3, duration: 0.9, ease: 'easeInOut' }}
-          className="mx-auto mt-6 h-0.5 w-44 origin-left rounded-full bg-gradient-to-r from-emerald-400 to-teal-300" />
+          className="mx-auto mt-6 h-0.5 w-44 origin-left rtl:origin-right rounded-full bg-gradient-to-r rtl:bg-gradient-to-l from-emerald-400 to-teal-300" />
       </div>
     </motion.div>
   )
@@ -465,6 +536,41 @@ function Clock() {
   )
 }
 
+/**
+ * Deep-link guard for the console, from the one route → permission table in
+ * adminAccess.ts (the sidebar reads the same table). A team member who opens
+ * a page they were not given lands on the first page they were — the API
+ * refuses the data either way; this keeps them from staring at errors.
+ */
+function AdminRouteGate({ access, children }: { access: AdminAccess | null; children: React.ReactNode }) {
+  const { pathname } = useLocation()
+  if (!access) {
+    return <div className="grid min-h-[40vh] place-items-center"><div className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-200 border-t-emerald-600" /></div>
+  }
+  if (!adminRouteAllowed(pathname, access)) {
+    const home = firstAllowedAdminRoute(access, NAV_ORDER)
+    if (home && home !== pathname) return <Navigate to={home} replace />
+    return (
+      <div className="card mx-auto mt-10 max-w-lg p-8 text-center">
+        <ShieldCheck className="mx-auto mb-3 text-emerald-500" size={34} />
+        <h1 className="font-display text-xl font-bold text-deep-900">{translatePortalText('No pages assigned yet')}</h1>
+        <p className="mt-2 text-sm text-slate-500">{translatePortalText('Your BoatPro team account is active, but an owner has not given you any pages yet. Ask them to choose your access in Team & Access.')}</p>
+      </div>
+    )
+  }
+  return (
+    <>
+      {adminRouteViewOnly(pathname, access) && (
+        <div className="mb-4 flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm text-sky-800">
+          <Eye size={16} className="shrink-0" />
+          {translatePortalText('View only — you can see this page but not change anything on it. Ask an owner if you need more access.')}
+        </div>
+      )}
+      {children}
+    </>
+  )
+}
+
 export default function AdminLayout() {
   const [side, setSide] = useState(false)
   const [desktopSide, setDesktopSide] = useState(true)
@@ -476,21 +582,58 @@ export default function AdminLayout() {
   const [pendingStationApprovals, setPendingStationApprovals] = useState(0)
   const [pendingMarinaApprovals, setPendingMarinaApprovals] = useState(0)
   const [pendingMaintShopApprovals, setPendingMaintShopApprovals] = useState(0)
+  const searchRef = useRef<HTMLInputElement>(null)
   const pulse = usePlatformPulse()
   const nav = useNavigate()
-  const { user, logout } = useAuth()
+  const { user, logout, adminAccess, refreshAdminAccess } = useAuth()
+  const access = useAdminPermissions()
   const loc = useLocation()
-  const { items: notifItems, unreadCount, markAllRead, markRead } = useAdminNotifications()
-  const ticker = notifItems.length ? notifItems.slice(0, 8).map(n => `${notifMeta(n.type).icon} ${translatePortalText(n.body)}`) : [translatePortalText('🟢 All clear — no new platform alerts')]
+  // A team member's pages can change while they work (an owner edits them in
+  // Team & Access). The API applies it on the next request; this keeps the
+  // sidebar in step — re-read on navigation, at most every 30 seconds.
+  const accessReadAt = useRef(Date.now())
   useEffect(() => {
+    if (!adminAccess || adminAccess.isOwner) return
+    if (Date.now() - accessReadAt.current < 30_000) return
+    accessReadAt.current = Date.now()
+    void refreshAdminAccess()
+  }, [loc.pathname])
+  const { items: notifItems, unreadCount, markAllRead, markRead } = useAdminNotifications()
+  const ticker = notifItems.length ? notifItems.slice(0, 8).map(n => `${notifMeta(n.type).icon} ${translatePortalText(localizedField<string>(n, 'body', n.body) || n.body)}`) : [translatePortalText('🟢 All clear — no new platform alerts')]
+  useEffect(() => {
+    // The sidebar badges come from the dashboard's totals — only fetched for
+    // someone who may read them; a team member without it sees no badges.
+    if (!access.can('dashboard:view')) return
     adminPortalApi.dashboard().then(res => {
       setPendingRoleCounts(res.data?.totals?.pendingRoleCounts || {})
-      setPendingWorkerCounts(res.data?.totals?.pendingWorkerCounts || {})
+      // `pendingWorkerCounts` has maintenance, marina and fuel only — the boat
+      // panel's "Crew Requests" reads `boat`, so keep whatever the crew queue
+      // below reported rather than wiping it.
+      setPendingWorkerCounts(prev => ({ ...(res.data?.totals?.pendingWorkerCounts || {}), ...(prev.boat !== undefined ? { boat: prev.boat } : {}) }))
       setPendingStationApprovals(res.data?.totals?.pendingStationApprovals || 0)
       setPendingMarinaApprovals(res.data?.totals?.pendingMarinaApprovals || 0)
       setPendingMaintShopApprovals(res.data?.totals?.pendingMaintShopApprovals || 0)
     }).catch(() => {})
-  }, [loc.pathname])
+    // Boat crew awaiting approval. The dashboard does not count them, so the
+    // badge on Boat Providers → Crew Requests could never appear.
+    if (access.can('boat.workers:view')) {
+      adminPortalApi.workerApprovals('pending', 'boat')
+        .then(res => setPendingWorkerCounts(prev => ({ ...prev, boat: res.data.total })))
+        .catch(() => {})
+    }
+  }, [loc.pathname, adminAccess])
+
+  const outlet = useOutlet()
+
+  // ⌘K / Ctrl+K focuses the search box the hint advertises. The hint was drawn
+  // with nothing listening for the keys.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchRef.current?.focus() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   return (
     <div className="min-h-screen overflow-x-hidden">
       <Sidebar open={side} desktopOpen={desktopSide} onClose={() => setSide(false)} onDesktopClose={() => setDesktopSide(false)} pendingRoleCounts={pendingRoleCounts} pendingWorkerCounts={pendingWorkerCounts} pendingStationApprovals={pendingStationApprovals} pendingMarinaApprovals={pendingMarinaApprovals} pendingMaintShopApprovals={pendingMaintShopApprovals} />
@@ -499,11 +642,15 @@ export default function AdminLayout() {
           <div className="flex items-center gap-3 px-4 py-3 md:px-7">
             <button className="lg:hidden btn-ghost !p-2" onClick={() => setSide(true)}><Menu size={18} /></button>
             <button className={`hidden lg:block btn-ghost !p-2 transition-opacity ${desktopSide ? 'opacity-0 pointer-events-none w-0 !p-0' : 'opacity-100'}`} onClick={() => setDesktopSide(true)}><Menu size={18} /></button>
-            <div className="relative hidden flex-1 max-w-md sm:block">
+            <div className={`relative hidden flex-1 max-w-md ${access.can('users:view') ? 'sm:block' : ''}`}>
               <Search size={16} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input value={q} onChange={e => setQ(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && q.trim()) { nav('/admin/users'); toast(translatePortalText(`Searching “${q}”…`), 'info') } }}
-                placeholder={translatePortalText('Search users, providers, bookings, transactions…')} className="input !rounded-full ps-10 pe-14" />
+              {/* Enter opens User Management with the text as `?q=`. It used to
+                  open the page bare and toast "Searching…" over a list that was
+                  not filtered, and the placeholder promised bookings and
+                  transactions, which nothing here searches. */}
+              <input ref={searchRef} value={q} onChange={e => setQ(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter' && q.trim()) nav(`/admin/users?q=${encodeURIComponent(q.trim())}`) }}
+                placeholder={translatePortalText('Search people by name, email or ID…')} className="input !rounded-full ps-10 pe-14" />
               <kbd className="absolute end-3.5 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-400">⌘K</kbd>
             </div>
             <div className="ms-auto flex items-center gap-1.5">
@@ -514,16 +661,19 @@ export default function AdminLayout() {
                 <Bell size={19} />
                 {unreadCount > 0 && <span className="absolute end-1.5 top-1.5 grid h-4 w-4 place-items-center rounded-full bg-emerald-500 text-[9px] font-extrabold text-white animate-pulse-soft">{unreadCount > 9 ? `${formatPortalNumber(9)}+` : formatPortalNumber(unreadCount)}</span>}
               </button>
-              <button onClick={() => toast(translatePortalText('Account menu — profile & security'), 'info')} className="ms-1 flex items-center gap-2.5 rounded-full border border-slate-200 bg-white py-1 ps-1 pe-3 transition hover:shadow-soft">
+              {/* An identity chip, not a button: it toasted "Account menu —
+                  profile & security" and opened nothing, as there is no admin
+                  profile screen to open. */}
+              <div className="ms-1 flex items-center gap-2.5 rounded-full border border-slate-200 bg-white py-1 ps-1 pe-3">
                 {/* Every signed-in operator was shown as "Tom Whitaker, Super
                     Admin" — a name belonging to nobody, on the one control in
                     the chrome that says whose session this is. */}
                 <img src={fileUrl(user?.avatar) || avatar(52)} alt={user?.name ?? ''} className="h-8 w-8 rounded-full object-cover" />
                 <span className="hidden text-left md:block">
-                  <span className="block text-xs font-extrabold text-deep-900 leading-tight"><bdi dir="auto">{translatePortalText(localizedField<string>(user, 'name', user?.name) || user?.name || 'Administrator')}</bdi></span>
-                  <span className="block text-[10px] font-semibold text-slate-400">{user?.email ?? ''}</span>
+                  <span className="block max-w-[180px] truncate text-xs font-extrabold text-deep-900 leading-tight"><bdi dir="auto">{translatePortalText(localizedField<string>(user, 'name', user?.name) || user?.name || 'Administrator')}</bdi></span>
+                  <span className="block max-w-[180px] truncate text-[10px] font-semibold text-slate-400">{user?.email ?? ''}</span>
                 </span>
-              </button>
+              </div>
               <button title={translatePortalText('Sign out')} onClick={() => { logout(); nav('/login') }}
                 className="grid h-10 w-10 place-items-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-deep-900"><LogOut size={17} /></button>
               <Clock />
@@ -535,8 +685,8 @@ export default function AdminLayout() {
                 <span key={i} className="flex items-center gap-2">{t}<span className="h-1 w-1 rounded-full bg-emerald-400" /></span>
               ))}
             </div>
-            <div className="pointer-events-none absolute inset-y-0 start-0 w-16 bg-gradient-to-r from-sand to-transparent" />
-            <div className="pointer-events-none absolute inset-y-0 end-0 w-16 bg-gradient-to-l from-sand to-transparent" />
+            <div className="pointer-events-none absolute inset-y-0 start-0 w-16 bg-gradient-to-r rtl:bg-gradient-to-l from-sand to-transparent" />
+            <div className="pointer-events-none absolute inset-y-0 end-0 w-16 bg-gradient-to-l rtl:bg-gradient-to-r from-sand to-transparent" />
           </div>
         </header>
         <main className="px-4 py-6 md:px-7 md:py-7 max-w-[1600px]">
@@ -544,15 +694,15 @@ export default function AdminLayout() {
               AnimatePresence mode="wait" could finish the outgoing page's exit
               and never mount the next one, leaving a blank white page. */}
           <div key={loc.pathname} className="route-enter">
-            {useOutlet()}
+            <AdminRouteGate access={adminAccess}>{outlet}</AdminRouteGate>
           </div>
           <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-5 pb-2 text-xs text-slate-400">
-            <p>© {formatPortalNumber(new Date().getFullYear(), { useGrouping: false })} HarborLink · {translatePortalText('BoatPro Platform HQ')} · {translatePortalText('Super Admin Console')}</p>
+            <p>© {formatPortalNumber(new Date().getFullYear(), { useGrouping: false })} boatpro.club · {translatePortalText('BoatPro Platform HQ')} · {translatePortalText('Super Admin Console')}</p>
             {/* Was "99.98% uptime · 6 regions live", neither of which was
                 measured anywhere. The dot means the API answered this poll. */}
             <p className="flex items-center gap-1.5">
               <span className={`h-2 w-2 rounded-full ${pulse ? 'bg-emerald-400 animate-pulse-soft' : 'bg-slate-300'}`} />
-              {pulse ? `${translatePortalText('API up')} ${formatUptime(pulse.processUptimeSeconds)}` : translatePortalText('Waiting for the API')}
+              {pulse ? translatePortalTemplate('Server running for {{time}}', { time: formatUptime(pulse.processUptimeSeconds) }) : translatePortalText('Connecting to the server…')}
             </p>
           </footer>
         </main>

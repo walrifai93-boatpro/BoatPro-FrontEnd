@@ -58,8 +58,20 @@ export function formatCell(value: unknown): string {
   }
 
   const week = value.match(WEEK)
-  if (week && isPortalArabic()) {
-    return `${formatPortalNumber(Number(week[1]), { useGrouping: false })} · الأسبوع ${formatPortalNumber(Number(week[2]))}`
+  if (week) {
+    if (isPortalArabic()) {
+      return `${formatPortalNumber(Number(week[1]), { useGrouping: false })} · الأسبوع ${formatPortalNumber(Number(week[2]))}`
+    }
+    // "2026-W34" is a sortable key, not something a person says.
+    return `Week ${Number(week[2])}, ${week[1]}`
+  }
+
+  // A stored status ("pending_review", "no_show") reads as words, never as a key.
+  if (/^[a-z]+(?:_[a-z]+)+$/.test(value)) {
+    const viaKey = translatePortalText(value)
+    if (viaKey !== value) return viaKey
+    const words = value.replace(/_/g, ' ')
+    return translatePortalText(words.charAt(0).toUpperCase() + words.slice(1))
   }
 
   return translatePortalText(value)
@@ -76,11 +88,11 @@ export function formatReportSubtitle(input: string): string {
 
   const range = match[1].match(/^(\d{4}-\d{2}-\d{2})\s*(?:→|–|—|-)\s*(\d{4}-\d{2}-\d{2})$/)
   const dateRange = range
-    ? `${formatPortalDate(range[1], { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })} → ${formatPortalDate(range[2], { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })}`
+    ? `${formatPortalDate(range[1], { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })} ${isPortalArabic() ? '←' : '→'} ${formatPortalDate(range[2], { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })}`
     : match[1]
 
   return translatePortalTemplate(
-    '{{dateRange}} · cost of sales estimated at this window’s average purchase cost',
+    '{{dateRange}} · fuel cost is worked out from the average price paid for fuel in this period',
     { dateRange }
   )
 }

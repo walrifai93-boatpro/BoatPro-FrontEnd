@@ -4,7 +4,7 @@ import { AlertTriangle, Check, FlaskConical, Minus, Monitor, Smartphone } from '
 import { AdminHeader } from '../adminUi'
 import { PageWrap } from './_shared'
 import { Spinner, toast } from '../../ui'
-import { translatePortalText  , formatPortalDate} from '../../i18n/runtime'
+import { translatePortalText, translatePortalTemplate, formatPortalDate } from '../../i18n/runtime'
 import { confirm } from '../../async'
 import { errorMessage } from '../../async/errors'
 import { testingToolsApi, type ApiTestingTools } from '../../api'
@@ -25,7 +25,7 @@ const SURFACES: { app: string; icon: React.ReactNode; forms: string[] }[] = [
     forms: ['Sign up (charter operators and scuba divers)', 'Provider onboarding — business, documents, billing', 'Marina, fuel and maintenance registration wizard'],
   },
   {
-    app: 'Vendor portal',
+    app: 'Provider web portal',
     icon: <Monitor size={15} />,
     forms: ['Create account (marina, fuel, maintenance)', 'Registration wizard — every step from identity to emergency info'],
   },
@@ -34,12 +34,12 @@ const SURFACES: { app: string; icon: React.ReactNode; forms: string[] }[] = [
 const FILLS = [
   'Owner and business names, in English and Arabic',
   'Mobile and emergency numbers in the right country format',
-  'CR number, website and VHF channel',
+  'Commercial registration (CR) number, website and marine radio (VHF) channel',
   'The VAT certificate question — yes or no at random, with a VAT number only on a yes',
   'A real coastal location, city and region',
   'Working days and opening hours',
   'Bank details with a valid Saudi IBAN',
-  'A payment model and package',
+  'How they pay BoatPro (commission or package) and which package',
   'Descriptions and emergency procedures',
 ]
 
@@ -72,7 +72,7 @@ export function AdminTestingTools() {
       const ok = await confirm({
         title: 'Turn on Fake fill?',
         body:
-          'Testers using a development or staging build will see a "Fake fill" button on provider signup and registration forms. Production builds of the apps and portal never show it, whatever this switch says.',
+          'Testers using a test version of the apps or portal will see a "Fake fill" button on provider signup and registration forms. The live apps and portal that real providers use never show it, whatever this switch says.',
         confirmLabel: 'Turn on',
       })
       if (!ok) return
@@ -82,10 +82,12 @@ export function AdminTestingTools() {
       const res = await testingToolsApi.update({ fakeFillEnabled: next })
       setData((d) => ({ ...(d ?? {}), ...res.data }))
       toast(translatePortalText(next ? 'Fake fill is on — the button shows on the next form opened' : 'Fake fill is off'))
-      // Picks up "who changed it" for the line under the switch.
-      load()
+      // Picks up "who changed it" for the line under the switch. Quietly: the
+      // save has already succeeded, and `load()` would swap the whole page for
+      // a load error if this follow-up read failed.
+      testingToolsApi.adminGet().then((r) => setData(r.data)).catch(() => {})
     } catch (err) {
-      toast(translatePortalText(`Could not save: ${errorMessage(err)}`), 'warn')
+      toast(translatePortalTemplate('Could not save the change ({{error}}). Please try again.', { error: errorMessage(err) }), 'warn')
     } finally {
       setSaving(false)
     }
@@ -96,7 +98,7 @@ export function AdminTestingTools() {
       <PageWrap>
         <Header />
         <div className="card flex flex-wrap items-center justify-between gap-3 p-5">
-          <p className="text-sm text-rose-600">{translatePortalText("Could not load testing tools: ")}{loadError}</p>
+          <p className="text-sm text-rose-600">{translatePortalTemplate('Could not load the testing tools ({{error}}). Please try again.', { error: loadError })}</p>
           <button className="btn-ghost" onClick={load}>{translatePortalText("Try again")}</button>
         </div>
       </PageWrap>
@@ -122,7 +124,7 @@ export function AdminTestingTools() {
         <div className="mb-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <p>
-            <b>{translatePortalText("Fake fill is on.")}</b> {translatePortalText(" Development and staging builds show the button on signup forms; production builds never do.")}</p>
+            <b>{translatePortalText("Fake fill is on.")}</b> {translatePortalText(" Test versions of the apps and portal show the button on signup forms; the live versions real providers use never do.")}</p>
         </div>
       )}
 
@@ -153,7 +155,7 @@ export function AdminTestingTools() {
             onClick={() => setFakeFill(!on)}
             className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-60 ${on ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-600'}`}
           >
-            <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-6' : 'translate-x-1'}`} />
+            <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-6 rtl:-translate-x-6' : 'translate-x-1 rtl:-translate-x-1'}`} />
             {saving && <span className="absolute -end-7"><Spinner size={14} /></span>}
           </button>
         </div>
@@ -187,7 +189,9 @@ export function AdminTestingTools() {
         </div>
 
         <p className="mt-4 text-[11px] text-slate-400">
-          {translatePortalText("\n          Nothing is saved by the button itself — each form step still saves through its own Continue, and is checked by\n          the server exactly like typed input.\n          ")}{data.updatedAt && <> {translatePortalText(" Last changed ")}{formatPortalDate(new Date(data.updatedAt), { dateStyle: 'medium', timeStyle: 'short' })}{changedBy ? ` by ${changedBy}` : ''}.</>}
+          {translatePortalText("\n          Nothing is saved by the button itself — each form step still saves through its own Continue, and is checked by\n          the server exactly like typed input.\n          ")}{data.updatedAt && <> {changedBy
+            ? translatePortalTemplate('Last changed {{date}} by {{name}}.', { date: formatPortalDate(new Date(data.updatedAt), { dateStyle: 'medium', timeStyle: 'short' }), name: changedBy })
+            : translatePortalTemplate('Last changed {{date}}.', { date: formatPortalDate(new Date(data.updatedAt), { dateStyle: 'medium', timeStyle: 'short' }) })}</>}
         </p>
       </motion.div>
     </PageWrap>

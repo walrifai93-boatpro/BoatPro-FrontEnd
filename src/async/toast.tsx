@@ -29,7 +29,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Check, AlertTriangle, Info, XCircle, Loader2 } from 'lucide-react';
 import { errorMessage } from './errors';
-import { translatePortalText } from '../i18n/runtime';
+import { formatPortalNumber, isPortalArabic, translatePortalText } from '../i18n/runtime';
 
 /** `warn` is the legacy spelling used by ~374 call sites; `warning` is the alias. */
 export type ToastTone = 'success' | 'info' | 'warn' | 'warning' | 'error' | 'loading';
@@ -327,7 +327,7 @@ export function ToastStack() {
 
   return (
     <div
-      className="fixed bottom-6 right-6 z-[9999] pointer-events-none flex w-full max-w-sm flex-col gap-2.5"
+      className="fixed bottom-6 end-6 z-[9999] pointer-events-none flex w-full max-w-sm flex-col gap-2.5"
       // Screen readers get the same announcements sighted users do.
       role="status"
       aria-live="polite"
@@ -345,16 +345,16 @@ export function ToastStack() {
               layout
               initial={{ opacity: 0, y: 24, scale: 0.95 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, x: 60, transition: { duration: 0.2 } }}
+              exit={{ opacity: 0, x: isPortalArabic() ? -60 : 60, transition: { duration: 0.2 } }}
               transition={{ type: 'spring', damping: 24, stiffness: 300 }}
-              className="group pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-2xl bg-white py-3 pl-4 pr-3 shadow-lift ring-1 ring-slate-900/10"
+              className="group pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-2xl bg-white py-3 ps-4 pe-3 shadow-lift ring-1 ring-slate-900/10"
               aria-busy={busy}
-              aria-label={[SPOKEN[t.tone], t.msg, t.description, pct !== null ? `${pct} percent` : null]
+              aria-label={[SPOKEN[t.tone], t.msg, t.description, pct !== null ? `${formatPortalNumber(pct)}${isPortalArabic() ? '٪' : '%'}` : null]
                 .filter((part): part is string => typeof part === 'string' && Boolean(part))
                 .map(part => translatePortalText(part))
                 .join('. ')}
             >
-              <span className={`absolute inset-y-0 left-0 w-1 ${s.bar}`} />
+              <span className={`absolute inset-y-0 start-0 w-1 ${s.bar}`} />
 
               <span
                 className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full ${s.iconBg} ${s.iconColor}`}

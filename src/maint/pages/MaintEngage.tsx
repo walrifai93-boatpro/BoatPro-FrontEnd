@@ -10,7 +10,7 @@ import {
 import {
   SERVICE_CATS,
   catByKey, avatar, MIMG, shopCoverPhotos,
-  ALL_MARINE_SPECIALTIES,
+  ALL_MARINE_SPECIALTIES, MAINT_CATEGORIES,
 } from '../maintData'
 export { ALL_MARINE_SPECIALTIES }
 import type { Technician } from '../maintData'
@@ -18,13 +18,18 @@ import { PageWrap } from './_shared'
 import { Section, Img, CoverPhoto, Modal, Toggle, Stars, Counter, download, toCSV, ListRowSkeleton, TableSkeleton, Spinner, pickFiles } from '../../ui'
 import { maintToast, MaintHeader, MBadge, useCall, CallModal } from '../maintUi'
 import { FleetMap, Fleet3DMap, MapModeToggle, type MapPoint } from '../../fuel/fuelUi'
-import { STALE_LOCATION_MS, maintenancePortalApi, maintenanceShopApi, type ApiMaintenanceShop, type MaintenanceTechnician, type MaintenanceOverview, type MaintenanceAuditLogEntry, chatApi, notificationsApi, type ApiChat, type ApiMessage, type ApiNotification } from '../../api'
+import { STALE_LOCATION_MS, maintenancePortalApi, maintenanceShopApi, type ApiMaintenanceShop, type MaintenanceCategoryDetails, type MaintenanceTechnician, type MaintenanceOverview, type MaintenanceAuditLogEntry, chatApi, notificationsApi, type ApiChat, type ApiMessage, type ApiNotification } from '../../api'
 import { localizeMaintenanceNotification } from '../maintNotificationI18n'
 import { profileApi, fileUrl } from '../../api'
 import MarinaLocationPicker, { type PickedPoint } from '../../components/MarinaLocationPicker'
 import { useAuth } from '../../auth'
 import BrandLogoManager from '../../components/BrandLogoManager'
 import VendorLogoBadge from '../../components/VendorLogoBadge'
+import { BilingualNote } from '../../components/BilingualNote'
+import { useBilingualPair } from '../../hooks/useBilingualPair'
+import {
+  MaintCategoryBadge, MaintCategoryFieldsEditor, MaintCategoryIcon, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories,
+} from '../../shared/maintCategories'
 import { BankDetailsFields } from '../../components/BankDetailsFields'
 import {
   EMPTY_BANK_DETAILS,
@@ -34,7 +39,7 @@ import {
   type BankDetailsErrors,
   type BankDetailsValue,
 } from '../../utils/iban'
-import { formatPortalClock, formatPortalCurrency, formatPortalDate, formatPortalNumber, formatPortalPercent, formatPortalTime, localizedField, portalLocale, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
+import { formatPortalClock, formatPortalCurrency, formatPortalDate, formatPortalNumber, formatPortalPercent, formatPortalTime, isPortalArabic, localizedField, portalLocale, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
 
 export const DAYS_OF_WEEK = [
   { id: 0, label: 'Sun' },
@@ -249,7 +254,7 @@ function MobilePage() {
             <div className="pointer-events-none absolute top-4 start-4 end-4 z-20 flex flex-wrap items-center justify-between gap-2">
               {/* Status Chips */}
               <div className="pointer-events-auto flex items-center gap-1.5 rounded-2xl bg-white/95 p-1.5 shadow-lg backdrop-blur-md border border-slate-200 text-xs font-bold">
-                <span className="px-2 py-1 font-extrabold text-deep-900 flex items-center gap-1.5 border-r border-slate-200">
+                <span className="px-2 py-1 font-extrabold text-deep-900 flex items-center gap-1.5 border-e border-slate-200">
                   <span className="relative flex h-2 w-2">
                     <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-violet-400 opacity-75" />
                     <span className="relative inline-flex h-2 w-2 rounded-full bg-violet-600" />
@@ -287,7 +292,7 @@ function MobilePage() {
 
             {/* Floating Live Techs Selector Bar */}
             <div className="pointer-events-auto absolute bottom-4 start-4 z-20 flex flex-wrap items-center gap-2 rounded-2xl bg-white/95 p-2 shadow-lift backdrop-blur border border-slate-200">
-              <div className="px-2.5 py-1 text-xs font-extrabold text-deep-900 flex items-center gap-1.5 border-r border-slate-200">
+              <div className="px-2.5 py-1 text-xs font-extrabold text-deep-900 flex items-center gap-1.5 border-e border-slate-200">
                 <span className="h-2 w-2 rounded-full bg-violet-600" />
                 {formatPortalNumber(mobileTechs.length)} {translatePortalText("Active Techs")}
               </div>
@@ -602,6 +607,21 @@ function WorkshopPage() {
   }, [])
 
   useEffect(() => { maintenancePortalApi.dashboard().then(res => setOverview(res.data)).catch(() => {}) }, [])
+  /**
+   * What boaters see in the app: the lowest rate among the trades this shop
+   * staffs ("from SAR 75/hr"), which is also what invoices bill — each trade at
+   * its own rate. The profile used to lead with the separate "standard labour
+   * rate" setting (SAR 160 here), so the portal and the app quoted different
+   * prices for the same workshop.
+   */
+  const [fromRate, setFromRate] = useState<number | null>(null)
+  useEffect(() => {
+    maintenancePortalApi.technicians().then(res => {
+      const rates = (res.data.technicians ?? []).flatMap(t => (t.roles ?? []).map(r => Number(r.hourlyRate)).concat(t.hourlyRate != null ? [Number(t.hourlyRate)] : []))
+        .filter(r => Number.isFinite(r) && r > 0)
+      setFromRate(rates.length ? Math.min(...rates) : null)
+    }).catch(() => {})
+  }, [])
   useEffect(() => { void reloadShop() }, [reloadShop])
   const jobsDone = (overview?.metrics.workOrderCounts?.completed || 0) + (overview?.metrics.workOrderCounts?.delivered || 0)
 
@@ -636,13 +656,25 @@ function WorkshopPage() {
     email: profile.email,
     website: profile.website,
     /**
-     * Normal maintenance or a boat ramp. New vendors choose this during
-     * registration; it is editable here because every shop approved before the
-     * field existed was defaulted to `maintenance`, and a ramp operator among
-     * them has no other way to correct it.
+     * The maintenance categories offered (normal maintenance, a boat ramp, or
+     * any the admin added), the first being the main one. New vendors choose
+     * these during registration; they are editable here because every shop
+     * approved before the field existed was defaulted to `maintenance`, and a
+     * ramp operator among them has no other way to correct it — and because a
+     * vendor can start offering another category later.
      */
-    serviceType: 'maintenance' as 'maintenance' | 'boat_ramp',
+    serviceTypes: ['maintenance'] as string[],
+    categoryDetails: {} as MaintenanceCategoryDetails,
   })
+  const namePair = useBilingualPair({
+    en: form.name, ar: form.nameAr, kind: 'name',
+    setEn: (v) => setForm(f => ({ ...f, name: v })), setAr: (v) => setForm(f => ({ ...f, nameAr: v })),
+  })
+  const taglinePair = useBilingualPair({
+    en: form.tagline, ar: form.taglineAr, kind: 'text',
+    setEn: (v) => setForm(f => ({ ...f, tagline: v })), setAr: (v) => setForm(f => ({ ...f, taglineAr: v })),
+  })
+  const maintCategories = useMaintCategories()
   const [saving, setSaving] = useState(false)
 
   // Specialty Categories State
@@ -682,7 +714,8 @@ function WorkshopPage() {
         website: shop.website || '',
         // Absent means an older shop, and all of those are workshops — the
         // same resolution the API applies.
-        serviceType: shop.serviceType === 'boat_ramp' ? 'boat_ramp' : 'maintenance',
+        serviceTypes: shopCategoryKeys(shop),
+        categoryDetails: shop.categoryDetails || {},
       })
       if (Array.isArray(shop.serviceCategories)) {
         setSelectedCats(shop.serviceCategories)
@@ -735,7 +768,8 @@ function WorkshopPage() {
       address: shop?.address || profile.address,
       email: shop?.email || profile.email,
       website: shop?.website || '',
-      serviceType: shop?.serviceType === 'boat_ramp' ? 'boat_ramp' : 'maintenance',
+      serviceTypes: shopCategoryKeys(shop),
+      categoryDetails: shop?.categoryDetails || {},
     })
     setEditOpen(true)
   }
@@ -843,7 +877,9 @@ function WorkshopPage() {
         address: form.address.trim() || undefined,
         email: form.email.trim() || undefined,
         website: form.website.trim() || undefined,
-        serviceType: form.serviceType,
+        serviceType: form.serviceTypes[0],
+        serviceTypes: form.serviceTypes,
+        categoryDetails: form.categoryDetails,
       })
       await refreshMe()
       await reloadShop()
@@ -1001,19 +1037,20 @@ function WorkshopPage() {
               <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-bold backdrop-blur-md">
                 📍 {shop?.city ? <bdi dir="auto">{shop.city}</bdi> : translatePortalText("Port Region Not Set")}
               </span>
-              {shop?.nameAr && (
+              {/* The name in the other language as a chip; the heading is in the console's language. */}
+              {(isPortalArabic() ? W.name : shop?.nameAr) && (isPortalArabic() ? !!shop?.nameAr : true) && (
                 <span className="inline-flex items-center rounded-full bg-violet-500/30 px-2.5 py-0.5 text-xs font-bold text-violet-200 border border-violet-400/30">
-                  {shop.nameAr}
+                  <bdi dir="auto">{isPortalArabic() ? W.name : shop?.nameAr}</bdi>
                 </span>
               )}
             </div>
-            <h2 className="font-display text-3xl font-extrabold tracking-tight">{W.name}</h2>
-            {W.tagline && <p className="text-sm text-white/80 leading-relaxed">{W.tagline}</p>}
+            <h2 className="font-display text-3xl font-extrabold tracking-tight"><bdi dir="auto">{(isPortalArabic() && W.nameAr) || W.name}</bdi></h2>
+            {((isPortalArabic() && W.taglineAr) || W.tagline) && <p className="text-sm text-white/80 leading-relaxed" dir="auto">{(isPortalArabic() && W.taglineAr) || W.tagline}</p>}
             <div className="mt-3 flex flex-wrap items-center gap-4 text-xs font-semibold text-white/90">
               <span className="flex items-center gap-1"><Wrench size={14} /> {formatPortalNumber(jobsDone)} {translatePortalText("jobs completed")}</span>
               <span className="flex items-center gap-1"><Clock size={14} /> {workingDaysLabel()}</span>
-              {shop?.hourlyRateSar && (
-                <span className="flex items-center gap-1"><DollarSign size={14} /> <bdi dir="ltr">{formatPortalCurrency(shop.hourlyRateSar, 'SAR')}</bdi> {translatePortalText("per hour standard labor")}</span>
+              {(fromRate ?? shop?.hourlyRateSar) != null && (
+                <span className="flex items-center gap-1"><DollarSign size={14} /> {translatePortalText("Labour from")} <bdi dir="ltr">{formatPortalCurrency((fromRate ?? shop?.hourlyRateSar)!, 'SAR')}</bdi> {translatePortalText("per hour")}</span>
               )}
             </div>
           </div>
@@ -1035,6 +1072,7 @@ function WorkshopPage() {
           <div className="space-y-2 text-sm">
             {[
               ['Business Name (English)', W.name],
+              ['Service Type', <span className="inline-flex flex-wrap justify-end gap-1">{shopCategoryKeys(shop).map((k) => <MaintCategoryBadge key={k} category={maintCategoryOf(k, maintCategories.all)} />)}</span>],
               ['Arabic Name (الاسم بالعربي)', W.nameAr || <span className="text-amber-500 font-normal">{translatePortalText("Not Set (Click Edit Profile)")}</span>],
               ['City / Port Region', W.city || <span className="text-rose-500 font-normal">{translatePortalText("Missing City")}</span>],
               ['Berth / Street Address', W.address],
@@ -1112,11 +1150,13 @@ function WorkshopPage() {
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-                  <p className="text-[10px] uppercase font-bold text-slate-400">{translatePortalText("Standard Labor Rate")}</p>
+                  <p className="text-[10px] uppercase font-bold text-slate-400">{translatePortalText("Labour rates")}</p>
                   <p className="font-display text-base font-extrabold text-violet-600 mt-0.5">
-                    {shop?.hourlyRateSar ? <bdi dir="ltr">{formatPortalCurrency(shop.hourlyRateSar, 'SAR')}</bdi> : translatePortalText("Not Set")}
+                    {fromRate != null
+                      ? <>{translatePortalText("from")} <bdi dir="ltr">{formatPortalCurrency(fromRate, 'SAR')}</bdi></>
+                      : shop?.hourlyRateSar ? <bdi dir="ltr">{formatPortalCurrency(shop.hourlyRateSar, 'SAR')}</bdi> : translatePortalText("Not Set")}
                   </p>
-                  <p className="text-[10px] text-slate-400">{translatePortalText("per billable hour")}</p>
+                  <p className="text-[10px] text-slate-400">{translatePortalText("per hour, by trade — set on each technician")}</p>
                 </div>
                 <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
                   <p className="text-[10px] uppercase font-bold text-slate-400">{translatePortalText("Mobile Emergency Callout")}</p>
@@ -1181,7 +1221,7 @@ function WorkshopPage() {
               onClick={() => navigate('/maint/billing#payout')}
               className="btn-maint !py-1.5 !px-3 text-xs flex items-center gap-1"
             >
-              <Landmark size={13} /> {shop?.bank?.iban ? 'Manage Bank Details' : 'Set Bank Account'}
+              <Landmark size={13} /> {translatePortalText(shop?.bank?.iban ? 'Manage Bank Details' : 'Set Bank Account')}
             </button>
           }
         >
@@ -1258,38 +1298,72 @@ function WorkshopPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="label font-bold text-xs">{translatePortalText("Workshop Name (English) *")}</label>
-              <input id="name" className="input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder={translatePortalText("e.g. HarborTech Marine Service")} />
+              <input id="name" className="input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} onBlur={namePair.en.onBlur} placeholder={translatePortalText("e.g. HarborTech Marine Service")} />
+              <BilingualNote field={namePair.en} />
             </div>
             <div>
               <label className="label font-bold text-xs">{translatePortalText("Arabic Name (الاسم بالعربي)")}</label>
-              <input id="name_ar" className="input" value={form.nameAr} onChange={e => setForm(f => ({ ...f, nameAr: e.target.value }))} placeholder="مثال: خدمات هاربور تك البحرية" dir="rtl" />
+              <input id="name_ar" className="input" value={form.nameAr} onChange={e => setForm(f => ({ ...f, nameAr: e.target.value }))} onBlur={namePair.ar.onBlur} placeholder="مثال: خدمات هاربور تك البحرية" dir="rtl" />
+              <BilingualNote field={namePair.ar} />
             </div>
           </div>
 
-          <div>
+          <div id="serviceType">
             <label className="label font-bold text-xs">{translatePortalText("Service Type *")}</label>
-            <select
-              id="serviceType"
-              className="input"
-              value={form.serviceType}
-              onChange={e => setForm(f => ({ ...f, serviceType: e.target.value as 'maintenance' | 'boat_ramp' }))}
-            >
-              <option value="maintenance">{translatePortalText("Normal maintenance")}</option>
-              <option value="boat_ramp">{translatePortalText("Boat's ramp")}</option>
-            </select>
+            <div className="flex flex-wrap gap-1.5">
+              {[...maintCategories.active, ...form.serviceTypes.filter((k) => !maintCategories.active.some((c) => c.key === k)).map((k) => maintCategoryOf(k, maintCategories.all))].map((c) => {
+                const index = form.serviceTypes.indexOf(c.key)
+                const chosen = index >= 0
+                return (
+                  <span key={c.key} className="inline-flex items-center overflow-hidden rounded-xl border text-xs font-bold"
+                    style={chosen ? { borderColor: c.tint, color: c.tint, backgroundColor: `${c.tint}12` } : undefined}>
+                    <button type="button" className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${chosen ? '' : 'text-slate-500'}`}
+                      onClick={() => setForm(f => ({
+                        ...f,
+                        // Never empty: a shop is always at least one category.
+                        serviceTypes: f.serviceTypes.includes(c.key)
+                          ? (f.serviceTypes.length > 1 ? f.serviceTypes.filter((k) => k !== c.key) : f.serviceTypes)
+                          : [...f.serviceTypes, c.key],
+                      }))}>
+                      <MaintCategoryIcon icon={c.icon} size={12} /> {maintCategoryName(c)}
+                      {index === 0 && <span className="rounded-full bg-violet-100 px-1.5 text-[9px] text-violet-700">{translatePortalText('Main')}</span>}
+                    </button>
+                    {index > 0 && (
+                      <button type="button" className="border-s px-2 py-1.5 text-[10px] text-slate-500 hover:text-violet-700" style={{ borderColor: `${c.tint}40` }}
+                        onClick={() => setForm(f => ({ ...f, serviceTypes: [c.key, ...f.serviceTypes.filter((k) => k !== c.key)] }))}>
+                        {translatePortalText('Make main')}
+                      </button>
+                    )}
+                  </span>
+                )
+              })}
+            </div>
             <p className="text-[11px] text-slate-500 mt-1">
-              {translatePortalText("Boat owners filter the directory by this, so it decides who finds you. A boat ramp launches and\r\n              retrieves boats by trailer; normal maintenance covers repairs, servicing and inspections.")}
+              {translatePortalText("Boat owners filter the directory by this, so it decides who finds you. Pick every category you offer — each gets its own packages, add-ons and workers.")}
             </p>
+            {form.serviceTypes.map((key) => {
+              const c = maintCategoryOf(key, maintCategories.all)
+              if (!c.fields.length) return null
+              return (
+                <div key={key} className="mt-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                  <p className="mb-2 flex items-center gap-1.5 text-xs font-extrabold"><MaintCategoryIcon icon={c.icon} size={12} color={c.tint} /> {maintCategoryName(c)} — {translatePortalText('details')}</p>
+                  <MaintCategoryFieldsEditor category={c} values={form.categoryDetails[key]}
+                    onChange={(next) => setForm(f => ({ ...f, categoryDetails: { ...f.categoryDetails, [key]: next } }))} />
+                </div>
+              )
+            })}
           </div>
 
           <div>
             <label className="label font-bold text-xs">{translatePortalText("Services Bio & Overview (English)")}</label>
-            <textarea id="description" className="input min-h-[70px]" value={form.tagline} onChange={e => setForm(f => ({ ...f, tagline: e.target.value }))} placeholder={translatePortalText("Detail diagnostic capabilities, brand specializations (Yamaha, Mercury, Volvo Penta), and dockside mobile service reach.")} />
+            <textarea id="description" className="input min-h-[70px]" value={form.tagline} onChange={e => setForm(f => ({ ...f, tagline: e.target.value }))} onBlur={taglinePair.en.onBlur} placeholder={translatePortalText("Detail diagnostic capabilities, brand specializations (Yamaha, Mercury, Volvo Penta), and dockside mobile service reach.")} />
+            <BilingualNote field={taglinePair.en} />
           </div>
 
           <div>
             <label className="label font-bold text-xs">{translatePortalText("Arabic Bio & Description (الوصف بالعربي)")}</label>
-            <textarea id="description_ar" className="input min-h-[70px]" value={form.taglineAr} onChange={e => setForm(f => ({ ...f, taglineAr: e.target.value }))} placeholder={translatePortalText("نبذة عن خدمات الصيانة والإصلاح والقطع البحرية...")} dir="rtl" />
+            <textarea id="description_ar" className="input min-h-[70px]" value={form.taglineAr} onChange={e => setForm(f => ({ ...f, taglineAr: e.target.value }))} onBlur={taglinePair.ar.onBlur} placeholder={translatePortalText("نبذة عن خدمات الصيانة والإصلاح والقطع البحرية...")} dir="rtl" />
+            <BilingualNote field={taglinePair.ar} />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1541,7 +1615,7 @@ function WorkshopPage() {
         <div className="space-y-6 max-h-[75vh] overflow-y-auto pe-1">
           <BrandLogoManager
             logoUrl={shop?.logo || shop?.imagesCategorized?.find(i => i.category === 'logo')?.url}
-            providerName={shop?.nameEn || 'Marine Workshop'}
+            providerName={(isPortalArabic() && shop?.nameAr?.trim()) || shop?.nameEn || translatePortalText('Marine Workshop')}
             categoryLabel="Maintenance Workshop"
             onUpload={async (file) => {
               await maintenanceShopApi.uploadImages([file], 'logo')
@@ -1690,6 +1764,10 @@ function SettingsPage() {
     phone: user?.business?.contactNumber ?? '',
     description: '',
     descriptionAr: '',
+  })
+  const settingsNamePair = useBilingualPair({
+    en: form.name, ar: form.nameAr, kind: 'name',
+    setEn: (v) => setForm(f => ({ ...f, name: v })), setAr: (v) => setForm(f => ({ ...f, nameAr: v })),
   })
 
   const [flags, setFlags] = useState({ email: true, sms: true, push: true, autoAssign: true, predictive: true, emergency: true })
@@ -1943,11 +2021,13 @@ function SettingsPage() {
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 mb-4">
               <div>
                 <label className="label font-bold text-xs">{translatePortalText("Workshop Name (English) *")}</label>
-                <input id="name" className="input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder={translatePortalText("e.g. HarborTech Marine Service")} />
+                <input id="name" className="input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} onBlur={settingsNamePair.en.onBlur} placeholder={translatePortalText("e.g. HarborTech Marine Service")} />
+                <BilingualNote field={settingsNamePair.en} />
               </div>
               <div>
                 <label className="label font-bold text-xs">{translatePortalText("Arabic Name (الاسم بالعربي)")}</label>
-                <input id="name_ar" className="input" value={form.nameAr} onChange={e => setForm(f => ({ ...f, nameAr: e.target.value }))} placeholder="مثال: خدمات هاربور تك البحرية" dir="rtl" />
+                <input id="name_ar" className="input" value={form.nameAr} onChange={e => setForm(f => ({ ...f, nameAr: e.target.value }))} onBlur={settingsNamePair.ar.onBlur} placeholder="مثال: خدمات هاربور تك البحرية" dir="rtl" />
+                <BilingualNote field={settingsNamePair.ar} />
               </div>
               <div>
                 <label className="label font-bold text-xs">{translatePortalText("City / Port Region *")}</label>
@@ -2009,7 +2089,8 @@ function SettingsPage() {
                   <div className="flex flex-wrap gap-1.5">
                     {selectedCats.filter(c => !ALL_MARINE_SPECIALTIES.includes(c)).map(cat => (
                       <span key={cat} className="inline-flex items-center gap-1 rounded-lg bg-violet-100 dark:bg-violet-950 text-violet-800 dark:text-violet-200 px-2 py-0.5 text-xs font-bold">
-                        {cat}
+                        {/* Stored trade keys ("engine", "hvac") read as their trade's name, not as raw keys. */}
+                        {MAINT_CATEGORIES.some(c => c.key === cat) ? translatePortalText(catByKey(cat).name) : cat}
                         <button type="button" onClick={() => toggleCategory(cat)} className="hover:text-rose-500 ms-1">×</button>
                       </span>
                     ))}

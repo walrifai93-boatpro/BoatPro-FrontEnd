@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────
 export { avatar, compactMoney, money } from '../format'
 import { fileUrl } from '../api'
+import { isPortalArabic, translatePortalText } from '../i18n/runtime'
 
 // Grantable technician-worker permissions, labeled to match the sidebar item
 // they gate (MaintLayout.tsx's NAV) — shared by the sidebar's own filtering
@@ -152,7 +153,8 @@ export const catByKey = (k: string) => {
 
 /** Chip-sized label for a category — the roster's skill pills have room for
  * one word, not "Underwater Antifouling & Zincs". */
-export const catChipLabel = (k: string) => { const c = catByKey(k); return c.short ?? c.name.split(' ')[0] }
+// In Arabic the trade's whole translated name: the first English word ("Plumbing,", "Underwater") has no translation.
+export const catChipLabel = (k: string) => { const c = catByKey(k); return isPortalArabic() ? translatePortalText(c.name) : (c.short ?? c.name.split(' ')[0]) }
 
 // ── Job statuses ─────────────────────────────────────────────
 export type JobStatus =
@@ -176,6 +178,8 @@ export interface MaintRequest {
   /** True when `date`/`time` are the appointment the customer booked rather than when they asked. */
   booked?: boolean
   quoteResponse?: 'accepted' | 'declined'
+  /** The maintenance category booked (workshop, ramp, …). Absent on requests from before categories. */
+  serviceCategory?: string
 }
 
 export interface WorkOrder {
@@ -183,6 +187,8 @@ export interface WorkOrder {
   title: string; tech: string; techAvatar: string; team?: string; priority: Priority
   status: JobStatus; created: string; due: string; progress: number; hours: number; estHours: number
   labor: number; parts: number; paused?: boolean
+  /** The maintenance category of the request behind it, when there is one. */
+  serviceCategory?: string
   /**
    * VAT on this job, computed server-side.
    *

@@ -25,7 +25,12 @@ body {
   0% { transform: translateX(0); }
   100% { transform: translateX(-50%); }
 }
+@keyframes ticker-rtl {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(50%); }
+}
 .animate-ticker { animation: ticker 46s linear infinite; }
+html[dir="rtl"] .animate-ticker { animation-name: ticker-rtl; }
 .animate-ticker:hover { animation-play-state: paused; }
 
 /* ── button shine sweep ── */
@@ -734,8 +739,37 @@ html[dir="rtl"] .portal-sidebar.-translate-x-full {
   }
 }
 
+/* Phone numbers, emails and URLs stay left-to-right inside Arabic forms so the
+   "+" and punctuation do not jump sides; the field still hugs the right edge. */
+html[dir="rtl"] input:is([type="tel"], [type="email"], [type="url"]) {
+  direction: ltr;
+  text-align: right;
+}
+
 html[dir="rtl"] .text-left { text-align: right !important; }
 html[dir="rtl"] .text-right { text-align: left !important; }
+
+/* Letter-spacing (tracking-*) pulls Arabic letters apart and breaks their joins;
+   the uppercase eyebrow labels all use it. Arabic has no case, so drop both. */
+html[dir="rtl"] * { letter-spacing: normal !important; }
+
+/* Direction-pointing icons mirror in Arabic. Icons that already flip
+   themselves (rtl:rotate-180, rotate-180, scale-x) are left alone so they do
+   not flip twice. `scale` is its own property, so it composes with Tailwind's
+   transform utilities instead of replacing them. */
+html[dir="rtl"] :is(
+  .lucide-chevron-right, .lucide-chevron-left, .lucide-chevrons-right, .lucide-chevrons-left,
+  .lucide-arrow-right, .lucide-arrow-left, .lucide-arrow-big-right, .lucide-arrow-big-left,
+  .lucide-corner-down-right, .lucide-undo-2, .lucide-redo-2
+):not([class*="rotate-"]):not([class*="scale-x"]) {
+  scale: -1 1;
+}
+/* Charts keep their axes left-to-right: with an inherited rtl direction the SVG
+   text-anchor flips, so axis ticks land on the wrong side of the axis line.
+   Tooltips and legends are HTML and read right-to-left again. */
+html[dir="rtl"] .recharts-wrapper { direction: ltr; }
+html[dir="rtl"] .recharts-tooltip-wrapper,
+html[dir="rtl"] .recharts-legend-wrapper { direction: rtl; }
 html[dir="rtl"] .portal-language-floating {
   right: auto;
   left: 1rem;

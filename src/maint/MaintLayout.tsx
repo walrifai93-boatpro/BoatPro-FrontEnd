@@ -8,8 +8,9 @@ import { useMaintLive } from './maintLive'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard, Wrench, ClipboardList, ClipboardCheck, Users,
-  Package, MapPin, Receipt, BarChart3, MessagesSquare, Bell, Settings,
+  Package, MapPin, Receipt, BarChart3, MessagesSquare, Bell, Settings, TicketPercent,
   Search, Menu, X, Plus, Cog, LogOut, LifeBuoy, Sparkles, CalendarDays, Star, ShieldCheck,
+  Stethoscope, BookOpen, History, Ship, FileCheck2, ScrollText, GraduationCap,
 } from 'lucide-react'
 import { avatar, shopCoverPhotos } from './maintData'
 import { ToastStack, ListRowSkeleton, CoverPhoto } from '../ui'
@@ -17,7 +18,7 @@ import { ConfirmHost, RouteProgressBar } from '../async'
 import { ThemeToggle } from '../theme'
 import MaintStatusBanner from './components/MaintStatusBanner'
 import { LanguageToggle } from '../i18n/LanguageToggle'
-import { localizedField, translatePortalTemplate, translatePortalText, formatPortalDate, formatPortalTime, formatPortalNumber } from '../i18n/runtime'
+import { isPortalArabic, localizedField, translatePortalTemplate, translatePortalText, formatPortalDate, formatPortalTime, formatPortalNumber } from '../i18n/runtime'
 import { maintToast } from './maintUi'
 import { localizeMaintenanceNotification } from './maintNotificationI18n'
 
@@ -75,16 +76,27 @@ const NAV: { group: string; items: NavItem[] }[] = [
   { group: 'Operations', items: [
     { to: '/maint/requests', label: 'Requests', icon: ClipboardList, badgeKey: 'pendingRequests', perm: 'requests' },
     // 'workorders' is deliberately not gated — a technician-worker always sees
-    // their own assigned jobs here; being granted 'workorders' just upgrades
-    // what the page shows (see visibleNav's relabeling below).
+    // their own assigned jobs here as "My Jobs"; there is no permission that
+    // upgrades it to the full board (see visibleNav's relabeling below).
     { to: '/maint/workorders', label: 'Work Orders', icon: Wrench, badgeKey: 'activeWorkOrders' },
+    // The only place inspection checklists are recorded; they feed the
+    // calendar, boat health and the diagnostic report.
+    { to: '/maint/inspections', label: 'Inspection & Diagnosis', icon: Stethoscope, perm: 'requests' },
   ]},
   { group: 'Resources', items: [
     { to: '/maint/technicians', label: 'Technicians & Labor', icon: Users, perm: 'technicians' },
     { to: '/maint/parts', label: 'Parts & Inventory', icon: Package, badgeKey: 'lowStock', perm: 'parts' },
+    // The service menu customers book from in the app (Parts page, Services tab).
+    { to: '/maint/services', label: 'Service catalogue', icon: BookOpen, perm: 'parts' },
+  ]},
+  { group: 'Customers', items: [
+    { to: '/maint/history', label: 'Service history', icon: History, perm: 'reports' },
+    { to: '/maint/fleet', label: 'Fleet Maintenance', icon: Ship, perm: 'requests' },
+    { to: '/maint/warranties', label: 'Warranty register', icon: FileCheck2, perm: 'reports' },
   ]},
   { group: 'Business', items: [
     { to: '/maint/billing', label: 'Billing & Payments', icon: Receipt, perm: 'billing' },
+    { to: '/maint/coupons', label: 'Coupons', icon: TicketPercent, ownerOnly: true },
     { to: '/maint/reports', label: 'Reports ', icon: BarChart3, perm: 'reports' },
   ]},
   { group: 'Engage', items: [
@@ -98,7 +110,11 @@ const NAV: { group: string; items: NavItem[] }[] = [
   ]},
   { group: 'Admin', items: [
     { to: '/maint/workshop', label: 'Workshop Profile', icon: ClipboardCheck, perm: 'workshop' },
+    { to: '/maint/audit', label: 'Audit & Logs', icon: ScrollText, perm: 'settings' },
     { to: '/maint/settings', label: 'Settings', icon: Settings, perm: 'settings' },
+  ]},
+  { group: 'Help', items: [
+    { to: '/maint/training', label: 'Training & tutorials', icon: GraduationCap },
   ]},
 ]
 
@@ -226,7 +242,7 @@ function NotifDrawer({ open, onClose, notifs, loading, onMarkAllRead }: { open: 
     <AnimatePresence>
       {open && (<>
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[80] bg-deep-950/40 backdrop-blur-sm" onClick={onClose} />
-        <motion.aside initial={{ x: 420 }} animate={{ x: 0 }} exit={{ x: 420 }} transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+        <motion.aside initial={{ x: isPortalArabic() ? -420 : 420 }} animate={{ x: 0 }} exit={{ x: isPortalArabic() ? -420 : 420 }} transition={{ type: 'spring', damping: 30, stiffness: 300 }}
           className="fixed end-0 top-0 z-[85] flex h-full w-full max-w-md flex-col bg-white shadow-lift">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <h3 className="font-display text-lg font-bold">{translatePortalText("🔧 Service Notifications")}</h3>
@@ -305,7 +321,7 @@ function Splash() {
         <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.8 }}
           className="mt-1 text-xs font-bold uppercase tracking-[0.35em] text-violet-300">{translatePortalText("Powered by BoatPro")}</motion.p>
         <motion.div initial={{ scaleX: 0 }} animate={{ scaleX: 1 }} transition={{ delay: 0.3, duration: 0.9, ease: 'easeInOut' }}
-          className="mx-auto mt-6 h-0.5 w-44 origin-left rounded-full bg-gradient-to-r from-violet-400 to-indigo-300" />
+          className="mx-auto mt-6 h-0.5 w-44 origin-left rtl:origin-right rounded-full bg-gradient-to-r rtl:bg-gradient-to-l from-violet-400 to-indigo-300" />
       </div>
     </motion.div>
   )
@@ -541,7 +557,7 @@ export default function MaintLayout() {
             {/* Named a fixed business — "HarborTech Marine Service" — regardless
                 of who was signed in. `shopName` above already resolves the real
                 one, with a generic fallback. */}
-            <p>© {new Date().getFullYear()} {translatePortalText("HarborLink ·")} <bdi dir="auto">{footerName}</bdi> {translatePortalText("· Powered by BoatPro")}</p>
+            <p>© {new Date().getFullYear()} <bdi dir="auto">{footerName}</bdi> {translatePortalText("· Powered by BoatPro")}</p>
             {/* Was "All bays operational" beside a pulsing green dot — an
                 operational status claim with no bay-status data behind it
                 anywhere in the model, so it could never say anything else. The

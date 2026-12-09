@@ -6,10 +6,12 @@ import { money } from '../../format'
 import { PageWrap, BOOKING_TYPE_META, PAYMENT_STATUS_META, paymentTitle } from './_shared'
 import { Section, Modal, toast, Counter } from '../../ui'
 import { AdminHeader, ABadge, ViewToggle } from '../adminUi'
-import { adminPortalApi, type AdminPortalUser, type AdminUserStats, type ApiAdminPayment } from '../../api'
-import { confirmAndRun } from '../../async'
+import { adminPortalApi, fileUrl, type AdminPortalUser, type AdminUserStats, type ApiAdminPayment } from '../../api'
+import { confirm, confirmAndRun } from '../../async'
 import { errorMessage } from '../../async/errors'
 import { BASE_CURRENCY } from '../../currency'
+import { BilingualNote } from '../../components/BilingualNote'
+import { useBilingualPair } from '../../hooks/useBilingualPair'
 import {
   NoFilterMatches,
   TablePagination,
@@ -17,7 +19,7 @@ import {
   useTableFilters,
   type TableFiltersConfig,
 } from '../../shared/TableFilters'
-import { formatPortalDate, formatPortalNumber, translatePortalText } from '../../i18n/runtime'
+import { formatPortalDate, formatPortalNumber, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
 
 /**
  * The demand side — customers and boat owners who book and buy.
@@ -54,7 +56,10 @@ import { formatPortalDate, formatPortalNumber, translatePortalText } from '../..
   A "Type" column and filter sat beside it for a `boat_owner` role the platform
   does not have, so every row said "Customer".
 */
-type CustomerStatus = 'Active' | 'Blocked'
+// `Deleted by user`: the customer deleted their own account from the app. The
+// row is kept (erased of personal data) for the financial records; it is final,
+// so neither Block nor Unblock applies — the API refuses both.
+type CustomerStatus = 'Active' | 'Blocked' | 'Deleted by user'
 
 interface CustomerRow {
   id: string
@@ -68,6 +73,7 @@ interface CustomerRow {
   bookings: number
   spend: number
   lastOrderAt: string | null
+  deletedAt: string | null
 }
 
 function toRow(u: AdminPortalUser, stats?: AdminUserStats): CustomerRow {
@@ -76,8 +82,10 @@ function toRow(u: AdminPortalUser, stats?: AdminUserStats): CustomerRow {
     id,
     name: u.name,
     email: u.email,
-    avatar: u.avatar || avatar(1),
-    status: u.isActive ? 'Active' : 'Blocked',
+    // Stored as a server path (/uploads/…): relative to the API host, not the portal.
+    avatar: fileUrl(u.avatar) || avatar(1),
+    status: u.deletedAt ? 'Deleted by user' : u.isActive ? 'Active' : 'Blocked',
+    deletedAt: u.deletedAt ?? null,
     // A customer is verified by proving their phone number; `onboarding` is a
     // provider's approval and is never set for a customer, so the badge never showed.
     verified: !!u.phoneVerifiedAt,
@@ -101,6 +109,8 @@ export function AdminCustomers() {
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [composeOpen, setComposeOpen] = useState(false)
+  /** Every customer account on the platform — `rows` holds at most the newest 500. */
+  const [total, setTotal] = useState(0)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -113,6 +123,7 @@ export function AdminCustomers() {
       const res = await adminPortalApi.users({ role: 'customer', limit: 500, withStats: true })
       const stats = res.data.stats || {}
       setRows(res.data.items.map(u => toRow(u, stats[u.id || u._id])))
+      setTotal(res.data.pagination?.total ?? res.data.items.length)
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -184,6 +195,7 @@ export function AdminCustomers() {
 
   /** Block or unblock — the real `isActive` flag, confirmed before it fires. */
   const toggleBlocked = async (u: CustomerRow) => {
+    if (u.deletedAt) return // final — the buttons are disabled; this is the backstop
     const blocking = u.status !== 'Blocked'
     setBusyId(u.id)
     try {
@@ -225,7 +237,8 @@ export function AdminCustomers() {
       <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4">
         {(
           [
-            [translatePortalText('Total customers'), rows.length, undefined],
+            // The server's count — `rows.length` stopped at 500.
+            [translatePortalText('Total customers'), Math.max(total, rows.length), undefined],
             [translatePortalText('Lifetime spend'), totalSpend, BASE_CURRENCY],
             [translatePortalText('Total bookings'), totalBookings, undefined],
             [translatePortalText('Have ordered'), payingCount, undefined],
@@ -245,6 +258,14 @@ export function AdminCustomers() {
           </motion.div>
         ))}
       </div>
+
+      {/* Spend, bookings and "have ordered" are summed over the rows loaded;
+          past 500 customers that is not everyone, and the tiles said so nowhere. */}
+      {total > rows.length && (
+        <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
+          {translatePortalTemplate('Showing the newest {{shown}} of {{total}} customers — spend, bookings, search and filters cover only these.', { shown: formatPortalNumber(rows.length), total: formatPortalNumber(total) })}
+        </p>
+      )}
 
       <TableToolbar
         state={tf}
@@ -316,6 +337,7 @@ export function AdminCustomers() {
                   <div className="whitespace-nowrap text-xs text-slate-500">{fmtDay(u.lastOrderAt)}</div>
                   <div className="whitespace-nowrap">
                     <ABadge dot={u.status === 'Active'}>{translatePortalText(u.status)}</ABadge>
+                    {u.deletedAt && <p className="mt-0.5 text-[10.5px] text-slate-400">{fmtDay(u.deletedAt)}</p>}
                   </div>
                   <div className="flex justify-end gap-1.5 whitespace-nowrap">
                     <button
@@ -327,7 +349,7 @@ export function AdminCustomers() {
                     </button>
                     <button
                       onClick={() => void toggleBlocked(u)}
-                      disabled={busyId === u.id}
+                      disabled={busyId === u.id || !!u.deletedAt}
                       className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg disabled:opacity-50 ${
                         u.status === 'Blocked'
                           ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
@@ -395,7 +417,7 @@ export function AdminCustomers() {
                 </button>
                 <button
                   onClick={() => void toggleBlocked(u)}
-                  disabled={busyId === u.id}
+                  disabled={busyId === u.id || !!u.deletedAt}
                   className={`grid h-8 w-8 place-items-center rounded-lg disabled:opacity-50 ${
                     u.status === 'Blocked'
                       ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
@@ -403,7 +425,7 @@ export function AdminCustomers() {
                   }`}
                   title={u.status === 'Blocked' ? translatePortalText('Unblock') : translatePortalText('Block')}
                 >
-                  {busyId === u.id ? <Loader2 size={13} className="animate-spin" /> : <Ban size={13} />}
+                  {busyId === u.id ? <Loader2 size={13} className="animate-spin" /> : u.status === 'Blocked' ? <CheckCircle2 size={13} /> : <Ban size={13} />}
                 </button>
               </div>
             </motion.div>
@@ -424,7 +446,6 @@ export function AdminCustomers() {
       <AnnounceModal
         open={composeOpen}
         onClose={() => setComposeOpen(false)}
-        audienceCount={rows.length}
       />
     </PageWrap>
   )
@@ -436,17 +457,23 @@ export function AdminCustomers() {
 function AnnounceModal({
   open,
   onClose,
-  audienceCount,
 }: {
   open: boolean
   onClose: () => void
-  audienceCount: number
 }) {
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [titleAr, setTitleAr] = useState('')
   const [bodyAr, setBodyAr] = useState('')
+  const titlePair = useBilingualPair({ en: title, ar: titleAr, setEn: setTitle, setAr: setTitleAr, kind: 'text' })
+  const bodyPair = useBilingualPair({ en: body, ar: bodyAr, setEn: setBody, setAr: setBodyAr, kind: 'text' })
   const [sending, setSending] = useState(false)
+  /*
+    Who it actually reaches, counted the way `announce` picks them: customer
+    accounts that are active. The count it showed was every loaded row —
+    blocked customers included, and capped at the 500 the list holds.
+  */
+  const [audienceCount, setAudienceCount] = useState<number | null>(null)
 
   useEffect(() => {
     if (open) {
@@ -454,11 +481,27 @@ function AnnounceModal({
       setBody('')
       setTitleAr('')
       setBodyAr('')
+      let alive = true
+      setAudienceCount(null)
+      adminPortalApi
+        .users({ role: 'customer', active: true, limit: 1 })
+        .then(res => { if (alive) setAudienceCount(res.data.pagination?.total ?? null) })
+        .catch(() => { if (alive) setAudienceCount(null) })
+      return () => { alive = false }
     }
   }, [open])
 
   const send = async () => {
-    if (!title.trim() || !body.trim() || !titleAr.trim() || !bodyAr.trim()) return
+    if (sending || !title.trim() || !body.trim() || !titleAr.trim() || !bodyAr.trim()) return
+    // Every customer, at once, unrecallable — asked once more before it goes.
+    const ok = await confirm({
+      title: translatePortalText('Send to all customers?'),
+      body: audienceCount != null
+        ? translatePortalTemplate('This goes out now to {{count}} active customer accounts and cannot be recalled.', { count: formatPortalNumber(audienceCount) })
+        : translatePortalText('This goes out now to every active customer account and cannot be recalled.'),
+      confirmLabel: translatePortalText('Send'),
+    })
+    if (!ok) return
     setSending(true)
     try {
       const res = await adminPortalApi.announce({
@@ -469,7 +512,7 @@ function AnnounceModal({
         role: 'customer',
       })
       const n = res.data.recipients
-      toast(translatePortalText(`Sent to ${formatPortalNumber(n)} customer${n === 1 ? '' : 's'}`))
+      toast(translatePortalTemplate(n === 1 ? 'Sent to {{count}} customer' : 'Sent to {{count}} customers', { count: formatPortalNumber(n) }))
       onClose()
     } catch (e) {
       toast(translatePortalText(errorMessage(e)), 'warn')
@@ -482,16 +525,21 @@ function AnnounceModal({
     <Modal open={open} onClose={onClose} title={`✉️ ${translatePortalText('Message customers')}`}>
       <div className="space-y-3">
         <p className="text-xs text-slate-400">
-          {translatePortalText("\r\n          Goes to all ")}{formatPortalNumber(audienceCount)} {translatePortalText(" customer account")}{audienceCount === 1 ? '' : 's'} {translatePortalText(" as an in-app\r\n          notification. Providers are not included.\r\n        ")}</p>
+          {translatePortalTemplate(audienceCount === 1
+            ? 'Goes to all {{count}} active customer account as an in-app notification. Providers are not included.'
+            : 'Goes to all {{count}} active customer accounts as an in-app notification. Providers are not included.',
+          { count: audienceCount != null ? formatPortalNumber(audienceCount) : '…' })}</p>
         <div>
           <label className="label">{translatePortalText('Headline')}</label>
           <input
             className="input"
             value={title}
             onChange={e => setTitle(e.target.value)}
+            onBlur={titlePair.en.onBlur}
             maxLength={150}
             placeholder={translatePortalText('Headline')}
           />
+          <BilingualNote field={titlePair.en} />
         </div>
         <div>
           <label className="label">{translatePortalText('Headline (Arabic)')}</label>
@@ -500,9 +548,11 @@ function AnnounceModal({
             dir="rtl"
             value={titleAr}
             onChange={e => setTitleAr(e.target.value)}
+            onBlur={titlePair.ar.onBlur}
             maxLength={300}
             placeholder={translatePortalText('Headline (Arabic)')}
           />
+          <BilingualNote field={titlePair.ar} />
         </div>
         <div>
           <label className="label">{translatePortalText('Message')}</label>
@@ -510,9 +560,11 @@ function AnnounceModal({
             className="input min-h-[100px]"
             value={body}
             onChange={e => setBody(e.target.value)}
+            onBlur={bodyPair.en.onBlur}
             maxLength={500}
             placeholder={translatePortalText('Write your announcement…')}
           />
+          <BilingualNote field={bodyPair.en} />
         </div>
         <div>
           <label className="label">{translatePortalText('Message (Arabic)')}</label>
@@ -521,9 +573,11 @@ function AnnounceModal({
             dir="rtl"
             value={bodyAr}
             onChange={e => setBodyAr(e.target.value)}
+            onBlur={bodyPair.ar.onBlur}
             maxLength={1200}
             placeholder={translatePortalText('Write the Arabic announcement…')}
           />
+          <BilingualNote field={bodyPair.ar} />
         </div>
         <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
           <button className="btn-ghost" onClick={onClose} disabled={sending}>
@@ -642,7 +696,11 @@ function CustomerProfile({
           </Section>
 
           <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
-            {row.status === 'Blocked' ? (
+            {row.deletedAt ? (
+              <p className="me-auto text-[11px] text-slate-400">
+                {translatePortalTemplate('Deleted by the customer on {{date}}. Their personal data was erased; payment records are kept. This cannot be reversed.', { date: fmtDay(row.deletedAt) })}
+              </p>
+            ) : row.status === 'Blocked' ? (
               <button className="btn-admin" disabled={busy} onClick={() => void onToggleBlocked(row)}>
                 {busy && <Loader2 size={14} className="animate-spin" />} {translatePortalText('Unblock')}
               </button>

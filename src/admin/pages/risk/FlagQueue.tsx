@@ -4,8 +4,8 @@ import { RefreshCw, Check, UserCheck, UserX, StickyNote, History, Gavel, Sparkle
 import { confirmAndRun } from '../../../async'
 import { Modal, toast, Spinner, Avatar } from '../../../ui'
 import { fileUrl, riskApi, type ContentFlag, type ContentFlagCounts, type ContentFlagKind } from '../../../api'
-import { translatePortalText, formatPortalNumber } from '../../../i18n/runtime'
-import { KIND_META, FLAG_KINDS, CUSTOMER_KINDS, SEVERITY_STYLE, FlagEvidence, AiOpinionStrip, label, nameOf, roleLabel, when } from './riskShared'
+import { translatePortalText, translatePortalTemplate, formatPortalNumber } from '../../../i18n/runtime'
+import { KIND_META, FLAG_KINDS, CUSTOMER_KINDS, SEVERITY_STYLE, FlagEvidence, AiOpinionStrip, nameOf, roleLabel, when, historyLabel, severityLabel, customerCaseSummary } from './riskShared'
 
 /**
  * A Risk & Fraud queue: the "Flagged" tab (content and detector findings) or
@@ -35,7 +35,7 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
       // Keep only selections that are still on screen and still undecided.
       setSelected(prev => new Set([...prev].filter(id => res.data.items.some(f => f._id === id && isOpen(f)))))
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load the queue'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load the cases. Please try again.'), 'warn')
     } finally {
       setLoading(false)
     }
@@ -46,11 +46,11 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
   const askBacklog = async () => {
     try {
       const res = await riskApi.aiReviewBacklog()
-      toast(translatePortalText(`The AI is reviewing ${res.data.queued} case(s) — opinions appear as they finish`))
+      toast(translatePortalTemplate('The AI is checking {{count}} case(s). Its suggestions will appear here in a minute or two.', { count: res.data.queued }))
       // Opinions arrive over the next minute or two; refresh once partway through.
       setTimeout(() => { void load() }, 20_000)
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'The AI is not available'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'The AI is not available right now. Please try again later.'), 'warn')
     }
   }
 
@@ -70,16 +70,16 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
     const oneKind = kindsChosen.length === 1 ? KIND_META[kindsChosen[0]] : undefined
     const needsNote = decision === 'confirm' && chosen.some(f => KIND_META[f.kind]?.confirmNoteRequired)
     await confirmAndRun({
-      title: translatePortalText(`${translatePortalText(decision === 'confirm' ? (oneKind?.confirm ?? 'Confirm') : (oneKind?.clear ?? 'Clear'))} — ${chosen.length} case${chosen.length === 1 ? '' : 's'}?`),
+      title: `${translatePortalText(decision === 'confirm' ? (oneKind?.confirm ?? 'Confirm') : (oneKind?.clear ?? 'Clear'))} — ${translatePortalTemplate(chosen.length === 1 ? '1 case' : '{{count}} cases', { count: chosen.length })}?`,
       body: translatePortalText(oneKind
         ? (decision === 'confirm' ? oneKind.confirmBody : oneKind.clearBody)
-        : `Each case is decided as if you opened it: ${decision === 'confirm' ? 'confirming' : 'clearing'} does what that kind of case does.`),
+        : decision === 'confirm' ? 'Each case is confirmed as if you opened it one by one, so each does what its own type of case does.' : 'Each case is cleared as if you opened it one by one, so each does what its own type of case does.'),
       danger: decision === 'confirm',
       confirmLabel: translatePortalText(decision === 'confirm' ? 'Confirm all' : 'Clear all'),
       busyLabel: translatePortalText('Saving…'),
       input: {
         label: translatePortalText(needsNote ? 'Reason shown to the owners' : 'Note for the record (optional)'),
-        placeholder: translatePortalText('e.g. Seeded test listings — prices are deliberate.'),
+        placeholder: translatePortalText('e.g. These are test listings — the low prices are on purpose.'),
         required: needsNote,
         multiline: true,
         maxLength: 500,
@@ -87,7 +87,7 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
       success: translatePortalText(decision === 'confirm' ? 'Cases confirmed' : 'Cases cleared'),
       run: async note => {
         const res = await riskApi.decideFlags(chosen.map(f => f._id), decision, note.trim() || undefined)
-        if (res.data.failed.length) toast(translatePortalText(`${res.data.failed.length} could not be decided: ${translatePortalText(res.data.failed[0].error)}`), 'warn')
+        if (res.data.failed.length) toast(`${translatePortalTemplate('{{count}} case(s) could not be saved', { count: res.data.failed.length })}: ${translatePortalText(res.data.failed[0].error)}`, 'warn')
         setSelected(new Set())
         await load()
       },
@@ -115,7 +115,8 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
         {state === 'open' && (
           <>
             <span className="mx-1 h-4 w-px bg-slate-200" />
-            {([['', 'Any AI view'], ['likely_fraud', 'AI: likely fraud'], ['likely_innocent', 'AI: likely innocent'], ['unclear', 'AI: unclear'], ['none', 'Not reviewed by AI']] as const).map(([k, l]) => {
+            <span className="text-[11px] font-bold text-slate-400">{translatePortalText('AI suggestion')}:</span>
+            {([['', 'All'], ['likely_fraud', 'Looks like fraud'], ['likely_innocent', 'Looks fine'], ['unclear', 'Not sure'], ['none', 'Not checked yet']] as const).map(([k, l]) => {
               const n = k ? counts?.openByAi?.[k] ?? 0 : 0
               return (
                 <Chip key={k || 'any'} on={ai === k} onClick={() => setAi(k)}>
@@ -125,7 +126,7 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
             })}
             {unreviewed > 0 && (
               <button onClick={() => void askBacklog()} className="btn-ghost !py-1.5 !px-3 !text-[11px]">
-                <Sparkles size={12} /> {translatePortalText(`Get AI opinions (${unreviewed})`)}
+                <Sparkles size={12} /> {translatePortalTemplate(unreviewed === 1 ? 'Ask the AI to check 1 case' : 'Ask the AI to check {{count}} cases', { count: unreviewed })}
               </button>
             )}
           </>
@@ -134,7 +135,7 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
           <label className="ms-2 inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-slate-500">
             <input type="checkbox" className="h-3.5 w-3.5 accent-ocean-600" checked={allSelected}
               onChange={() => setSelected(allSelected ? new Set() : new Set(openItems.map(f => f._id)))} />
-            {translatePortalText(`Select all ${openItems.length}`)}
+            {translatePortalTemplate('Select all {{count}}', { count: openItems.length })}
           </label>
         )}
         <button onClick={() => void load()} className="btn-ghost ms-auto !py-1.5 !px-3 !text-[11px]">
@@ -144,7 +145,7 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
 
       {selected.size > 0 && (
         <div className="sticky top-2 z-10 mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-deep-900 px-4 py-2.5 text-white shadow-lift">
-          <span className="text-[12px] font-bold">{translatePortalText(`${selected.size} selected`)}</span>
+          <span className="text-[12px] font-bold">{translatePortalTemplate('{{count}} selected', { count: selected.size })}</span>
           <button onClick={() => setSelected(new Set())} className="text-[11px] text-white/60 underline">{translatePortalText('Unselect')}</button>
           <div className="ms-auto flex gap-2">
             <button onClick={() => void decideSelected('clear')} className="rounded-lg bg-white/10 px-3 py-1.5 text-[11px] font-bold hover:bg-white/20">
@@ -160,7 +161,7 @@ export function FlagQueue({ group, onCounts }: { group: 'flags' | 'customers'; o
       {loading && items.length === 0 && <div className="flex justify-center py-16"><Spinner /></div>}
       {!loading && items.length === 0 && (
         <div className="rounded-2xl border border-dashed border-slate-200 py-14 text-center text-sm text-slate-400">
-          {translatePortalText(state === 'open' ? 'Nothing to decide right now.' : 'No decided cases yet.')}
+          {translatePortalText(state === 'open' ? 'All caught up — there is nothing to decide right now.' : 'You have not decided any cases yet.')}
         </div>
       )}
 
@@ -219,6 +220,11 @@ function FlagCard({ flag: f, index, selected, onSelect, onOpen, onChanged }: {
 }) {
   const meta = KIND_META[f.kind]
   const who = nameOf(f.user) || translatePortalText('Unknown account')
+  // Customer cases are named by kind and described from their numbers, so the
+  // amount carries its currency; the stored text predates that.
+  const customerCase = (CUSTOMER_KINDS as readonly string[]).includes(f.kind)
+  const title = customerCase && meta ? translatePortalText(meta.label) : f.title
+  const desc = (customerCase && customerCaseSummary(f)) || f.desc
   const open = isOpen(f)
   const assignee = nameOf(f.assignedTo)
   const serious = f.severity === 'Critical' || f.severity === 'High'
@@ -234,9 +240,9 @@ function FlagCard({ flag: f, index, selected, onSelect, onOpen, onChanged }: {
         <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${meta?.tone ?? 'bg-slate-100 text-slate-500'}`}>{meta?.icon}</span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-[14px] font-extrabold text-deep-900">{f.title}</p>
+            <p className="text-[14px] font-extrabold text-deep-900">{title}</p>
             {/* Only the levels worth reading are shown; "Medium" on every card is noise. */}
-            {serious && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${SEVERITY_STYLE[f.severity]}`}>{translatePortalText(f.severity === 'Critical' ? 'Urgent' : 'Important')}</span>}
+            {serious && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${SEVERITY_STYLE[f.severity]}`}>{severityLabel(f.severity)}</span>}
             {f.status === 'Investigating' && <span className="rounded-full bg-ocean-50 px-2 py-0.5 text-[10px] font-bold text-ocean-700 ring-1 ring-ocean-200">{assignee ? `${assignee} ${translatePortalText('is on it')}` : translatePortalText('Being looked at')}</span>}
             {!open && (
               <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${f.status === 'Blocked' ? 'bg-slate-100 text-slate-600 ring-slate-200' : 'bg-emerald-50 text-emerald-600 ring-emerald-200'}`}>
@@ -245,18 +251,17 @@ function FlagCard({ flag: f, index, selected, onSelect, onOpen, onChanged }: {
             )}
             {f.appeal && (
               <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${f.appeal.status === 'pending' ? 'bg-violet-50 text-violet-700 ring-violet-200' : 'bg-slate-50 text-slate-500 ring-slate-200'}`}>
-                {translatePortalText(f.appeal.status === 'pending' ? 'Appealed' : `Appeal ${f.appeal.status}`)}
+                {translatePortalText(f.appeal.status === 'pending' ? 'Appeal waiting' : f.appeal.status === 'upheld' ? 'Appeal accepted' : 'Appeal turned down')}
               </span>
             )}
           </div>
-          <p className="mt-1 text-[12.5px] text-slate-600">{f.desc}</p>
+          <p className="mt-1 text-[12.5px] text-slate-600">{desc}</p>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-            <span className="font-semibold text-slate-500">{translatePortalText(meta?.label ?? f.kind)}</span>
-            <span>·</span>
+            {!customerCase && <><span className="font-semibold text-slate-500">{translatePortalText(meta?.label ?? f.kind)}</span><span>·</span></>}
             <Avatar name={who} src={f.user?.avatar ? fileUrl(f.user.avatar) : undefined} size={16} />
             <span className="font-semibold text-slate-600">{who}</span>
             {f.user?.role && <span>({translatePortalText(roleLabel(f.user.role))})</span>}
-            {f.user?.isActive === false && <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">{translatePortalText('Account blocked')}</span>}
+            {f.user?.isActive === false && <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">{translatePortalText('Account turned off')}</span>}
             <span>· {when(f.createdAt)}</span>
           </div>
           <div className="mt-2.5"><FlagEvidence flag={f} compact /></div>
@@ -296,7 +301,7 @@ function CaseDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
     try {
       setFlag((await riskApi.flag(caseId)).data.alert)
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load the case'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'Could not open this case. Please try again.'), 'warn')
     }
   }
   useEffect(() => { setFlag(null); setNote(''); if (id) void load(id) }, [id])
@@ -310,29 +315,30 @@ function CaseDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
       await load(id)
       await onChanged()
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'That did not work'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'That did not save. Please try again.'), 'warn')
     } finally {
       setBusy(false)
     }
   }
 
   const open = flag ? isOpen(flag) : false
+  const customerCase = !!flag && (CUSTOMER_KINDS as readonly string[]).includes(flag.kind)
   return (
     <Modal open={!!id} onClose={onClose} wide title={<span className="flex items-center gap-2"><Gavel size={16} /> {translatePortalText('Details')}</span>}>
       {!flag ? <div className="flex justify-center py-10"><Spinner /></div> : (
         <div className="space-y-4">
           <div>
-            <p className="text-[15px] font-extrabold text-deep-900">{flag.title}</p>
-            <p className="mt-0.5 text-[12px] text-slate-500">{flag.desc}</p>
+            <p className="text-[15px] font-extrabold text-deep-900">{customerCase ? translatePortalText(KIND_META[flag.kind]?.label ?? flag.kind) : flag.title}</p>
+            <p className="mt-0.5 text-[12px] text-slate-500">{(customerCase && customerCaseSummary(flag)) || flag.desc}</p>
             <p className="mt-1 text-[11px] text-slate-400">
-              {translatePortalText(KIND_META[flag.kind]?.label ?? flag.kind)} · {translatePortalText(flag.severity)} · {nameOf(flag.user) ?? ''}{flag.user?.email ? ` (${flag.user.email})` : ''}
+              {translatePortalText(KIND_META[flag.kind]?.label ?? flag.kind)} · {severityLabel(flag.severity)} · {nameOf(flag.user) ?? ''}{flag.user?.email ? ` (${flag.user.email})` : ''}
             </p>
           </div>
 
           <FlagEvidence flag={flag} />
 
           <AiOpinionStrip flag={flag} asking={busy}
-            onAsk={() => void act(() => riskApi.aiReview(flag._id), 'The AI gave its opinion')} />
+            onAsk={() => void act(() => riskApi.aiReview(flag._id), 'The AI has given its suggestion')} />
 
           <div className="flex flex-wrap items-center gap-2 rounded-xl bg-sand px-3 py-2 text-[12px]">
             <span className="text-slate-500">{translatePortalText('Assigned to')}:</span>
@@ -347,9 +353,9 @@ function CaseDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
 
           {flag.appeal && (
             <div className="rounded-xl border border-violet-200 bg-violet-50/50 p-3 text-[12px]">
-              <p className="font-bold text-violet-800">{translatePortalText(`Appeal — ${flag.appeal.status}`)} · {when(flag.appeal.at)}</p>
+              <p className="font-bold text-violet-800">{translatePortalText(flag.appeal.status === 'pending' ? 'Appeal waiting' : flag.appeal.status === 'upheld' ? 'Appeal accepted' : 'Appeal turned down')} · {when(flag.appeal.at)}</p>
               <p className="mt-1 text-slate-700">{flag.appeal.text}</p>
-              {flag.appeal.response && <p className="mt-1 text-slate-500">{translatePortalText('Answer')}: {flag.appeal.response}</p>}
+              {flag.appeal.response && <p className="mt-1 text-slate-500">{translatePortalText('Our answer')}: {flag.appeal.response}</p>}
             </div>
           )}
 
@@ -378,7 +384,7 @@ function CaseDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
               {(flag.history ?? []).map((h, j) => (
                 <div key={j} className="flex gap-2 text-[11.5px] text-slate-600">
                   <span className="w-32 shrink-0 text-[10.5px] text-slate-400">{when(h.at)}</span>
-                  <span><b className="text-deep-900">{label(h.action)}</b>{nameOf(h.by) ? ` · ${nameOf(h.by)}` : ''}{h.note ? ` — ${h.note}` : ''}</span>
+                  <span><b className="text-deep-900">{historyLabel(h.action)}</b>{nameOf(h.by) ? ` · ${nameOf(h.by)}` : ''}{h.note ? ` — ${h.note}` : ''}</span>
                 </div>
               ))}
             </div>

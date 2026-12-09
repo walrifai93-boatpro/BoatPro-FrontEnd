@@ -8,6 +8,8 @@ import { useFuel, useFuelResource } from '../fuelStore'
 import { Section, Modal, LoadingState, ErrorState, LoadingButton, toast, download } from '../../ui'
 import { FuelHeader, FBadge, TankGauge } from '../fuelUi'
 import { StationApprovalNotice, isStationUnapproved } from '../components/StationApprovalNotice'
+import { PumpsSection } from '../components/PumpsSection'
+import { useAuth } from '../../auth'
 import { confirmAndRun } from '../../async'
 import { useLimitAwareAction } from '../../shared/packageLimit'
 import { formatPortalNumber, localizedField, portalLocale, translatePortalText } from '../../i18n/runtime'
@@ -15,6 +17,10 @@ import { formatPortalNumber, localizedField, portalLocale, translatePortalText }
 export default function FuelInventory() {
   const location = useLocation()
   const { refresh, currentStationId, currentStation, isAllStations, stations } = useFuel()
+  const { fuelAccess } = useAuth()
+  // Pumps live under the 'deliveries' permission on the backend (dispensing is
+  // part of serving a fill), so a worker needs it as well as 'inventory'.
+  const canManagePumps = !fuelAccess || fuelAccess.isOwner || fuelAccess.permissions.includes('deliveries')
   const inv = useFuelResource(
     () => fuelApi.inventory(isAllStations ? undefined : currentStationId ?? undefined, isAllStations).then((r) => r.data),
     [currentStationId, isAllStations],
@@ -53,7 +59,7 @@ export default function FuelInventory() {
   const [tankForm, setTankForm] = useState({ stationId: '', code: '', fuel: '', capacity: '', stock: '', reorderAt: '', supplier: '', location: '', batch: '', expiresAt: '', temp: '', water: '' })
   const [editTankForm, setEditTankForm] = useState({ stationId: '', code: '', fuel: '', capacity: '', stock: '', reorderAt: '', supplier: '', location: '', batch: '', expiresAt: '', temp: '', water: '' })
   const [refillForm, setRefillForm] = useState({ qty: '', batch: '', supplier: '', window: '' })
-  const [prodForm, setProdForm] = useState({ key: '', name: '', price: '', unit: 'gal', bulk: true, icon: '⛽', color: '#f59e0b' })
+  const [prodForm, setProdForm] = useState({ key: '', name: '', price: '', unit: 'L', bulk: true, icon: '⛽', color: '#f59e0b' })
   const [supForm, setSupForm] = useState({ name: '', contactName: '', phone: '', email: '', leadTimeHours: '24', wholesalePrice: '' })
 
   const model = useMemo(() => {
@@ -209,7 +215,7 @@ export default function FuelInventory() {
       // over — closing the form there would throw away the operator's input.
       if (!created) return
       setAddProduct(false)
-      setProdForm({ key: '', name: '', price: '', unit: 'gal', bulk: true, icon: '⛽', color: '#f59e0b' })
+      setProdForm({ key: '', name: '', price: '', unit: 'L', bulk: true, icon: '⛽', color: '#f59e0b' })
       setTankForm(s => ({ ...s, fuel: key }))
       setAddTank(true)
       await after(`Fuel product "${name}" added to catalog`)
@@ -632,6 +638,18 @@ export default function FuelInventory() {
         )}
       </Section>
 
+      {/* pumps — the backend gates /pumps on the 'deliveries' page permission */}
+      {canManagePumps && (
+        <PumpsSection
+          products={model.products}
+          fuelByKey={fuelByKey}
+          stations={stationsList}
+          currentStationId={currentStationId ?? null}
+          isAllStations={isAllStations}
+          isUnapproved={isUnapproved}
+        />
+      )}
+
       {/* edit tank modal */}
       <Modal open={!!editTank} onClose={() => setEditTank(null)} title={translatePortalText(`✏️ Edit tank ${editTank?.code ?? ''}`)}>
         <div className="space-y-4">
@@ -643,7 +661,7 @@ export default function FuelInventory() {
                 value={editTankForm.stationId}
                 onChange={e => setEditTankForm(s => ({ ...s, stationId: e.target.value }))}
               >
-                {stationsList.map((st) => (
+                {stationsList.filter((st) => st.isActive !== false || st.id === editTankForm.stationId).map((st) => (
                   <option key={st.id} value={st.id} disabled={st.approvalStatus && st.approvalStatus !== 'approved'}>
                     {st.approvalStatus === 'pending' ? translatePortalText("⏳ [Pending Approval] ") : st.approvalStatus === 'rejected' ? translatePortalText("❌ [Rejected] ") : translatePortalText("📍 ")}
                     {localizedField<string>(st, 'name', st.name)} {st.city ? `(${localizedField<string>(st, 'city', st.city)})` : translatePortalText("")} {st.approvalStatus && st.approvalStatus !== 'approved' ? translatePortalText("(Locked)") : translatePortalText("")}
@@ -720,7 +738,7 @@ export default function FuelInventory() {
                 value={tankForm.stationId}
                 onChange={e => setTankForm(s => ({ ...s, stationId: e.target.value }))}
               >
-                {stationsList.map((st) => (
+                {stationsList.filter((st) => st.isActive !== false || st.id === tankForm.stationId).map((st) => (
                   <option key={st.id} value={st.id} disabled={st.approvalStatus && st.approvalStatus !== 'approved'}>
                     {st.approvalStatus === 'pending' ? translatePortalText("⏳ [Pending Approval] ") : st.approvalStatus === 'rejected' ? translatePortalText("❌ [Rejected] ") : translatePortalText("📍 ")}
                     {localizedField<string>(st, 'name', st.name)} {st.city ? `(${localizedField<string>(st, 'city', st.city)})` : translatePortalText("")} {st.approvalStatus && st.approvalStatus !== 'approved' ? translatePortalText("(Locked)") : translatePortalText("")}
@@ -804,7 +822,7 @@ export default function FuelInventory() {
                 onChange={e => setProdForm(s => ({ ...s, key: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-') }))} />
             </div>
             <div>
-              <label className="label">{translatePortalText("Price ($)")}</label>
+              <label className="label">{translatePortalText("Price (SAR)")}</label>
               <input className="input" type="number" step="0.01" placeholder={translatePortalText("e.g. 3.85")} value={prodForm.price}
                 onChange={e => setProdForm(s => ({ ...s, price: e.target.value }))} />
             </div>
@@ -934,7 +952,7 @@ export default function FuelInventory() {
                 <input className="input bg-sand text-slate-400" value={editFuel.key} disabled readOnly />
               </div>
               <div>
-                <label className="label">{translatePortalText("Price ($)")}</label>
+                <label className="label">{translatePortalText("Price (SAR)")}</label>
                 <input className="input" type="number" step="0.01" value={editForm.price} onChange={e => setEditForm(s => ({ ...s, price: e.target.value }))} />
               </div>
               <div>

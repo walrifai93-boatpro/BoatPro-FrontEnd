@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { businessNameOf } from '../../utils/localizedName'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { motion } from 'framer-motion'
 import {
@@ -9,7 +10,8 @@ import {
 import { PageWrap } from './_shared'
 import { AdminHeader, ABadge, ViewToggle } from '../adminUi'
 import { Modal, toast, Counter, CardGridSkeleton, TableSkeleton } from '../../ui'
-import { translatePortalText  , formatPortalDate, formatPortalNumber, formatPortalPercent} from '../../i18n/runtime'
+import { confirm } from '../../async'
+import { translatePortalText, translatePortalTemplate, isPortalArabic, formatPortalDate, formatPortalNumber, formatPortalPercent} from '../../i18n/runtime'
 import { adminApi, aiDocumentApi, fileUrl, type AdminBoatApproval, type AIDocument } from '../../api'
 import { AiDocumentVerificationModal } from '../../components/AiDocumentVerificationModal'
 
@@ -70,9 +72,19 @@ export default function AdminBoatApprovals() {
   const load = useCallback(async () => {
     setLoading(true); setError(null)
     try {
-      const res = await adminApi.listBoatApprovals(tab ? { approvalStatus: tab } : undefined)
-      setBoats(res.data.boats)
-      setCounts(res.data.statusCounts || {})
+      // Every page, 100 at a time (the API's cap). Without `limit` the API
+      // served its default of 20, so the 21st pending boat was counted in the
+      // tab and never on screen — the table pages client-side over what came back.
+      const all: AdminBoatApproval[] = []
+      let statusCounts: Record<string, number> = {}
+      for (let page = 1; page <= 50; page++) {
+        const res = await adminApi.listBoatApprovals({ limit: 100, page, ...(tab ? { approvalStatus: tab } : {}) })
+        all.push(...(res.data.boats || []))
+        statusCounts = res.data.statusCounts || {}
+        if (!res.data.boats?.length || all.length >= (res.data.total ?? 0)) break
+      }
+      setBoats(all)
+      setCounts(statusCounts)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load boats')
     } finally {
@@ -97,19 +109,52 @@ export default function AdminBoatApprovals() {
   }
 
   const doReject = () => {
-    if (!rejecting) return
+    if (!rejecting || busyId) return
     const id = boatId(rejecting)
     if (!id) { toast(translatePortalText('Invalid boat ID'), 'warn'); return }
     if (reason.trim().length < 3) { toast(translatePortalText('Please give a rejection reason (min 3 chars)'), 'warn'); return }
-    act(rejecting, () => adminApi.rejectBoat(id, reason.trim()), `"${rejecting.name}" rejected`, 'warn')
+    const revoking = rejecting.approvalStatus === 'approved'
+    act(rejecting, () => adminApi.rejectBoat(id, reason.trim()), translatePortalTemplate(revoking ? '“{{name}}” approval revoked' : '“{{name}}” rejected', { name: rejecting.name }), 'warn')
+  }
+
+  /**
+   * Approve, after naming what the admin is approving past.
+   *
+   * The server approves a boat with no checks of its own — no documents, AI
+   * readings that failed or were rejected, no photos — and every Approve button
+   * here fired in one click, so a vessel with nothing on file went live
+   * unremarked. A diver's vessel owes no paperwork and is not warned about it.
+   */
+  const approveWithChecks = async (b: AdminBoatApproval) => {
+    const id = boatId(b)
+    if (!id || busyId) return
+    const docs = b.documents ?? []
+    const warnings: string[] = []
+    if (!isDiverBoat(b)) {
+      if (docs.length === 0) warnings.push(translatePortalText('No documents are on file for this boat.'))
+      const bad = docs.filter((d) => d.reviewStatus === 'rejected' || d.reviewStatus === 'failed')
+      if (bad.length) warnings.push(translatePortalTemplate('AI rejected or could not read: {{docs}}.', { docs: bad.map((d) => translatePortalText(d.label)).join(isPortalArabic() ? '، ' : ', ') }))
+      const unread = docs.filter((d) => !d.aiDocumentId)
+      if (unread.length) warnings.push(translatePortalTemplate(unread.length === 1 ? '{{count}} document has no AI reading.' : '{{count}} documents have no AI reading.', { count: unread.length }))
+    }
+    if (!b.images?.length) warnings.push(translatePortalText('The listing has no photos.'))
+    const ok = await confirm({
+      title: translatePortalTemplate('Approve “{{name}}”?', { name: b.name }),
+      body: [...warnings, translatePortalText('Approved boats appear publicly and can be used in trips.')].join(' '),
+      confirmLabel: warnings.length ? 'Approve anyway' : 'Approve',
+      danger: warnings.length > 0,
+    })
+    if (ok) act(b, () => adminApi.approveBoat(id), translatePortalTemplate('“{{name}}” approved — now live', { name: b.name }))
   }
 
   const openDetail = (b: AdminBoatApproval) => { setDetail(b); setImgIdx(0) }
 
   const filterCfg: TableFiltersConfig<any> = useMemo(() => ({
-    searchFields: (b) => [b.name, b.code, b.city, b.category, b.providerId?.name, b.providerId?.business?.businessName],
+    // `provider`, not `providerId`: the API renames the populated owner before
+    // responding, so searching by owner never matched anything.
+    searchFields: (b) => [b.name, b.nameAr, b.code, b.city, b.marina, b.category, b.provider?.name, b.provider?.email, b.provider?.business?.businessName],
     filters: [
-      { key: 'category', label: translatePortalText('Category'), get: (b) => b.category },
+      { key: 'category', label: translatePortalText('Category'), get: (b) => translatePortalText(String(b.category ?? '').replace(/_/g, ' ')) },
       { key: 'city', label: translatePortalText('City'), get: (b) => b.city },
       { key: 'status', label: translatePortalText('Approval'), get: (b) => translatePortalText(b.approvalStatus) },
       { key: 'submitted', label: translatePortalText('Submitted'), kind: 'dateRange', get: (b) => b.createdAt },
@@ -182,7 +227,7 @@ export default function AdminBoatApprovals() {
         ))}
       </div>
 
-      {error && <div className="card mb-4 !border-rose-200 !bg-rose-50 text-sm text-rose-600">{translatePortalText("Couldn't load: ")}{error}</div>}
+      {error && <div className="card mb-4 !border-rose-200 !bg-rose-50 text-sm text-rose-600">{translatePortalText("Couldn't load: ")}{translatePortalText(error)}</div>}
       {loading && (view === 'table' ? <TableSkeleton rows={6} cols={6} /> : <CardGridSkeleton count={6} />)}
 
       <TableToolbar
@@ -195,9 +240,9 @@ export default function AdminBoatApprovals() {
         <ViewToggle view={view} onChange={setView} />
       </TableToolbar>
 
-      {!loading && boats.length === 0 && (
+      {!loading && !error && boats.length === 0 && (
         <div className="rounded-2xl border border-dashed border-slate-200 py-16 text-center text-sm text-slate-400">
-          {translatePortalText("\r\n          No boats in \"")}{tab || 'all'}".
+          {translatePortalTemplate('No boats in “{{status}}”.', { status: translatePortalText(tab || 'all') })}
         </div>
       )}
       {!loading && boats.length > 0 && visible.length === 0 && (
@@ -224,7 +269,7 @@ export default function AdminBoatApprovals() {
                   {visible.map((b, i) => {
                     const id = boatId(b)
                     const prov = b.provider as any
-                    const provName = prov?.business?.businessName || prov?.name || b.providerId?.business?.businessName || b.providerId?.name || b.ownerName || translatePortalText('Independent')
+                    const provName = businessNameOf(prov?.business) || prov?.name || businessNameOf(b.providerId?.business) || b.providerId?.name || b.ownerName || translatePortalText('Independent')
                     const provEmail = prov?.email || b.providerId?.email || ''
                     const docCount = b.documents?.length ?? 0
                     const hasAiReviewed = b.documents?.some(d => d.reviewStatus === 'approved')
@@ -265,7 +310,7 @@ export default function AdminBoatApprovals() {
                                   {b.code}
                                 </span>
                                 <span className="text-[11px] text-slate-400 capitalize">
-                                  {CATEGORY_ICON[b.category]} {b.category?.replace(/_/g, ' ')}
+                                  {CATEGORY_ICON[b.category]} {translatePortalText(b.category?.replace(/_/g, ' ') ?? '')}
                                 </span>
                               </div>
                             </div>
@@ -372,7 +417,7 @@ export default function AdminBoatApprovals() {
                               <>
                                 <button
                                   disabled={busyId === id}
-                                  onClick={() => act(b, () => adminApi.approveBoat(id), `"${b.name}" approved — now live`)}
+                                  onClick={() => void approveWithChecks(b)}
                                   className="btn-admin !py-1 !px-2.5 text-[11px] font-bold disabled:opacity-60"
                                 >
                                   <Check size={12} className="me-1 inline" /> {translatePortalText("Approve")}
@@ -391,7 +436,7 @@ export default function AdminBoatApprovals() {
                             {isRejected && (
                               <button
                                 disabled={busyId === id}
-                                onClick={() => act(b, () => adminApi.approveBoat(id), `"${b.name}" approved — now live`)}
+                                onClick={() => void approveWithChecks(b)}
                                 className="btn-admin !py-1 !px-2.5 text-[11px] font-bold disabled:opacity-60"
                               >
                                 <Check size={12} className="me-1 inline" /> {translatePortalText(" Approve\r\n                              ")}</button>
@@ -430,7 +475,7 @@ export default function AdminBoatApprovals() {
                       ? <img src={fileUrl(b.images[0])} alt={b.name} className="h-full w-full object-cover" />
                       : <div className="flex h-full items-center justify-center text-4xl">{CATEGORY_ICON[b.category] || '🛥️'}</div>}
                     <span className={`absolute end-2 top-2 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${approvalBadgeClass(b.approvalStatus)}`}>
-                      {b.approvalStatus}
+                      {translatePortalText(b.approvalStatus)}
                     </span>
                   </div>
 
@@ -442,16 +487,16 @@ export default function AdminBoatApprovals() {
                           {translatePortalText("\r\n                          🤿 Scuba Diver\r\n                        ")}</span>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-400 mb-2">{b.code} · {b.category?.replace(/_/g, ' ')}</p>
+                    <p className="text-[11px] text-slate-400 mb-2">{b.code} · {translatePortalText(b.category?.replace(/_/g, ' ') ?? '')}</p>
 
                     <div className="space-y-1 text-[11.5px] text-slate-500">
                       {b.provider && (
                         <p className="flex items-center gap-1.5">
                           <Ship size={11} className="text-slate-400" />
-                          {(b.provider as any).business?.businessName || (b.provider as any).name}
+                          {businessNameOf((b.provider as any).business) || (b.provider as any).name}
                         </p>
                       )}
-                      <p className="flex items-center gap-1.5"><MapPin size={11} className="text-slate-400" />{b.city} · {b.marina}</p>
+                      <p className="flex items-center gap-1.5"><MapPin size={11} className="text-slate-400" />{[b.city, b.marina].filter(Boolean).join(' · ') || translatePortalText('Location unassigned')}</p>
                       <p className="flex items-center gap-1.5"><Users size={11} className="text-slate-400" />{formatPortalNumber(b.capacity)} {translatePortalText('pax')} · {formatPortalNumber(b.lengthFt)} {translatePortalText('ft')}</p>
                       <p className="flex items-center gap-1.5"><Calendar size={11} className="text-slate-400" />
                         {formatPortalDate(new Date(b.createdAt))}
@@ -478,7 +523,7 @@ export default function AdminBoatApprovals() {
                         {translatePortalText("\r\n                        View Details\r\n                      ")}</button>
                       {b.approvalStatus === 'pending' && (<>
                         <button disabled={busyId === id}
-                          onClick={() => act(b, () => adminApi.approveBoat(id), `"${b.name}" approved — now live`)}
+                          onClick={() => void approveWithChecks(b)}
                           className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px] disabled:opacity-60">
                           <Check size={12} /> {translatePortalText(" Approve\r\n                        ")}</button>
                         <button disabled={busyId === id}
@@ -489,7 +534,7 @@ export default function AdminBoatApprovals() {
                       </>)}
                       {b.approvalStatus === 'rejected' && (
                         <button disabled={busyId === id}
-                          onClick={() => act(b, () => adminApi.approveBoat(id), `"${b.name}" approved — now live`)}
+                          onClick={() => void approveWithChecks(b)}
                           className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px] disabled:opacity-60">
                           <Check size={12} /> {translatePortalText(" Approve\r\n                        ")}</button>
                       )}
@@ -529,19 +574,26 @@ export default function AdminBoatApprovals() {
             <button
               key={preset}
               type="button"
-              onClick={() => setReason(preset)}
+              onClick={() => setReason(translatePortalText(preset))}
               className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 transition"
             >
-              + {preset}
+              + {translatePortalText(preset)}
             </button>
           ))}
         </div>
 
-        <textarea className="input min-h-[90px]" value={reason} onChange={e => setReason(e.target.value)}
+        <textarea className="input min-h-[90px]" dir="auto" value={reason} onChange={e => setReason(e.target.value)}
           placeholder={translatePortalText("e.g. Boat licence document is missing — please upload a valid copy.")} />
+        {/* Revoking only flips the boat's approval (rejectBoat on the API) —
+            trips already published on it are not paused, and their bookings stand. */}
+        {rejecting?.approvalStatus === 'approved' && (
+          <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+            {translatePortalText("Trips already published with this boat stay live — revoking does not pause them or cancel their bookings. Pause them from the trip listings if needed.")}
+          </p>
+        )}
         <div className="mt-4 flex justify-end gap-2">
           <button className="btn-ghost" onClick={() => setRejecting(null)}>{translatePortalText("Cancel")}</button>
-          <button className="btn-admin !bg-gradient-to-r !from-rose-500 !to-rose-600" onClick={doReject}>
+          <button className="btn-admin !bg-gradient-to-r !from-rose-500 !to-rose-600 disabled:opacity-60" disabled={!!busyId || reason.trim().length < 3} onClick={doReject}>
             {rejecting?.approvalStatus === 'approved' ? translatePortalText('Revoke approval') : translatePortalText('Reject boat')}
           </button>
         </div>
@@ -583,10 +635,10 @@ export default function AdminBoatApprovals() {
             <div className="flex flex-wrap gap-2 text-xs">
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-50 px-3 py-1.5 font-bold text-sky-700">
                 <span>{CATEGORY_ICON[detail.category] || '🛥️'}</span>
-                <span className="capitalize">{detail.category?.replace(/_/g, ' ')}</span>
+                <span className="capitalize">{translatePortalText(detail.category?.replace(/_/g, ' ') ?? '')}</span>
               </span>
               <span className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold ${approvalBadgeClass(detail.approvalStatus)}`}>
-                <span className="capitalize">{translatePortalText("Status: ")}{detail.approvalStatus}</span>
+                <span className="capitalize">{translatePortalText("Status: ")}{translatePortalText(detail.approvalStatus)}</span>
               </span>
               {detail.code && (
                 <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 font-mono font-bold text-slate-700">
@@ -609,13 +661,13 @@ export default function AdminBoatApprovals() {
               <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                 {[
                   ['Make & Model', [detail.manufacturer, detail.model].filter(Boolean).join(' ') || '—'],
-                  ['Year Built', detail.yearBuilt ? formatPortalNumber(detail.yearBuilt) : '—'],
+                  ['Year Built', detail.yearBuilt ? formatPortalNumber(detail.yearBuilt, { useGrouping: false }) : '—'],
                   ['Length', `${formatPortalNumber(detail.lengthFt)} ${translatePortalText('ft')}`],
                   ['Beam (Width)', detail.beamFt ? `${formatPortalNumber(detail.beamFt)} ${translatePortalText('ft')}` : '—'],
                   ['Draft (Depth)', detail.draftFt ? `${formatPortalNumber(detail.draftFt)} ${translatePortalText('ft')}` : '—'],
                   ['Gross Tonnage', detail.grossTonnage ? `${formatPortalNumber(detail.grossTonnage)} ${translatePortalText('GT')}` : '—'],
                   ['Displacement', detail.displacementKg ? `${formatPortalNumber(detail.displacementKg)} ${translatePortalText('kg')}` : '—'],
-                  ['Hull Material', detail.hullMaterial?.replace(/_/g, ' ') || '—'],
+                  ['Hull Material', detail.hullMaterial ? translatePortalText(detail.hullMaterial.replace(/_/g, ' ')) : '—'],
                   ['Pax Capacity', `${formatPortalNumber(detail.capacity)} ${translatePortalText('pax')}`],
                   ['Crew Capacity', detail.crewCapacity ? `${formatPortalNumber(detail.crewCapacity)} ${translatePortalText('crew')}` : '—'],
                   ['Cabins / Berths', `${detail.cabins == null ? '—' : formatPortalNumber(detail.cabins)} / ${detail.berths == null ? '—' : formatPortalNumber(detail.berths)}`],
@@ -638,16 +690,16 @@ export default function AdminBoatApprovals() {
               <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                 {[
                   ['Engine Setup', detail.engine?.count ? `${formatPortalNumber(detail.engine.count)}× ${translatePortalText(detail.engine.type?.replace(/_/g, ' ') || 'Engine')}` : (translatePortalText(detail.engine?.type?.replace(/_/g, ' ') || '—'))],
-                  ['Horsepower', detail.engine?.horsepowerHp ? `${formatPortalNumber(detail.engine.horsepowerHp)} HP` : '—'],
+                  ['Horsepower', detail.engine?.horsepowerHp ? `${formatPortalNumber(detail.engine.horsepowerHp)} ${translatePortalText('HP')}` : '—'],
                   ['Engine Make/Model', [detail.engine?.manufacturer, detail.engine?.model].filter(Boolean).join(' ') || '—'],
-                  ['Fuel Type', detail.engine?.fuelType ? detail.engine.fuelType.toUpperCase() : '—'],
-                  ['Engine Hours', detail.engine?.engineHours ? `${formatPortalNumber(detail.engine.engineHours)} hrs` : '—'],
-                  ['Fuel Tank Volume', detail.fuelCapacityL ? `${formatPortalNumber(detail.fuelCapacityL)} L` : '—'],
-                  ['Fresh Water Tank', detail.freshWaterCapacityL ? `${formatPortalNumber(detail.freshWaterCapacityL)} L` : '—'],
-                  ['Black Water Tank', detail.blackWaterCapacityL ? `${formatPortalNumber(detail.blackWaterCapacityL)} L` : '—'],
-                  ['Cruise / Max Speed', (detail.cruiseSpeedKn || detail.maxSpeedKn) ? `${detail.cruiseSpeedKn ? formatPortalNumber(detail.cruiseSpeedKn) : '—'} / ${detail.maxSpeedKn ? formatPortalNumber(detail.maxSpeedKn) : '—'} kn` : '—'],
-                  ['Cruising Range', detail.rangeNm ? `${formatPortalNumber(detail.rangeNm)} NM` : '—'],
-                  ['Engine Year', detail.engine?.year ? formatPortalNumber(detail.engine.year) : '—'],
+                  ['Fuel Type', detail.engine?.fuelType ? translatePortalText(detail.engine.fuelType) : '—'],
+                  ['Engine Hours', detail.engine?.engineHours ? `${formatPortalNumber(detail.engine.engineHours)} ${translatePortalText('hrs')}` : '—'],
+                  ['Fuel Tank Volume', detail.fuelCapacityL ? `${formatPortalNumber(detail.fuelCapacityL)} ${translatePortalText('L')}` : '—'],
+                  ['Fresh Water Tank', detail.freshWaterCapacityL ? `${formatPortalNumber(detail.freshWaterCapacityL)} ${translatePortalText('L')}` : '—'],
+                  ['Black Water Tank', detail.blackWaterCapacityL ? `${formatPortalNumber(detail.blackWaterCapacityL)} ${translatePortalText('L')}` : '—'],
+                  ['Cruise / Max Speed', (detail.cruiseSpeedKn || detail.maxSpeedKn) ? `${detail.cruiseSpeedKn ? formatPortalNumber(detail.cruiseSpeedKn) : '—'} / ${detail.maxSpeedKn ? formatPortalNumber(detail.maxSpeedKn) : '—'} ${translatePortalText('kn')}` : '—'],
+                  ['Cruising Range', detail.rangeNm ? `${formatPortalNumber(detail.rangeNm)} ${translatePortalText('NM')}` : '—'],
+                  ['Engine Year', detail.engine?.year ? formatPortalNumber(detail.engine.year, { useGrouping: false }) : '—'],
                   ['Engine Serials', detail.engine?.serialNumbers?.filter(Boolean).join(', ') || '—'],
                 ].map(([l, v]) => (
                   <div key={l as string} className="rounded-xl bg-sand/60 px-3 py-2">
@@ -677,7 +729,7 @@ export default function AdminBoatApprovals() {
                   ['Insurance Provider', detail.insuranceProvider || '—'],
                   ['Policy Number', detail.insurancePolicyNumber || '—'],
                   ['Insurance Expiry', detail.insuranceExpiry ? formatPortalDate(new Date(detail.insuranceExpiry)) : '—'],
-                  ['VHF Channel', detail.vhfChannel ? `CH ${detail.vhfChannel}` : '—'],
+                  ['VHF Channel', detail.vhfChannel ? `${translatePortalText('CH')} ${detail.vhfChannel}` : '—'],
                   ['MMSI Number', detail.mmsi || '—'],
                   ['IMO Number', detail.imo || '—'],
                   ['Call Sign', detail.callSign || '—'],
@@ -702,10 +754,10 @@ export default function AdminBoatApprovals() {
                   ['Captain Name', detail.captain?.name || '—'],
                   ['Captain License', detail.captain?.licenseNumber || '—'],
                   ['Captain Phone', detail.captain?.phone || '—'],
-                  ['Experience', detail.captain?.yearsExperience ? `${formatPortalNumber(detail.captain.yearsExperience)} yrs` : '—'],
+                  ['Experience', detail.captain?.yearsExperience ? `${formatPortalNumber(detail.captain.yearsExperience)} ${translatePortalText('yrs')}` : '—'],
                   ['Home Berth', detail.homeBerth || '—'],
-                  ['Turnaround Time', detail.turnaroundMinutes ? `${formatPortalNumber(detail.turnaroundMinutes)} min` : '—'],
-                  ['Operating Hours', (detail.operatingWindow?.from && detail.operatingWindow?.to) ? `${detail.operatingWindow.from} – ${detail.operatingWindow.to}` : 'No restriction'],
+                  ['Turnaround Time', detail.turnaroundMinutes ? `${formatPortalNumber(detail.turnaroundMinutes)} ${translatePortalText('min')}` : '—'],
+                  ['Operating Hours', (detail.operatingWindow?.from && detail.operatingWindow?.to) ? `${detail.operatingWindow.from} – ${detail.operatingWindow.to}` : translatePortalText('No restriction')],
                   ['Pickup Address', detail.pickupAddress || '—'],
                 ].map(([l, v]) => (
                   <div key={l as string} className="rounded-xl bg-sand/60 px-3 py-2">
@@ -733,7 +785,7 @@ export default function AdminBoatApprovals() {
                   <div className="flex flex-wrap gap-1.5">
                     {detail.safetyEquipment.map((eq) => (
                       <span key={eq} className="rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 capitalize">
-                        🛡️ {eq.replace(/_/g, ' ')}
+                        🛡️ {translatePortalText(eq.replace(/_/g, ' '))}
                       </span>
                     ))}
                   </div>
@@ -748,7 +800,7 @@ export default function AdminBoatApprovals() {
                   <div className="flex flex-wrap gap-1.5">
                     {detail.navigationEquipment.map((eq) => (
                       <span key={eq} className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-700 capitalize">
-                        🧭 {eq.replace(/_/g, ' ')}
+                        🧭 {translatePortalText(eq.replace(/_/g, ' '))}
                       </span>
                     ))}
                   </div>
@@ -774,7 +826,7 @@ export default function AdminBoatApprovals() {
               <div>
                 <p className="label">{translatePortalText("Provider")}</p>
                 <div className="rounded-xl border border-slate-100 p-3 text-slate-600 space-y-0.5">
-                  <p className="font-bold text-deep-900">{(detail.provider as any).business?.businessName || (detail.provider as any).name}</p>
+                  <p className="font-bold text-deep-900">{businessNameOf((detail.provider as any).business) || (detail.provider as any).name}</p>
                   <p className="text-xs text-slate-400">{(detail.provider as any).email}</p>
                 </div>
               </div>
@@ -836,7 +888,7 @@ export default function AdminBoatApprovals() {
                               {translatePortalText("\r\n                              AI: ")}{translatePortalText(status.replace(/_/g, ' '))}
                             </span>
                             {confidence != null && <span className="text-slate-500">{translatePortalText("Confidence: ")}<b className="text-slate-700">{formatPortalPercent(confidence)}</b></span>}
-                            {extracted.length > 0 && <span className="text-slate-500">{formatPortalNumber(extracted.length)} {translatePortalText(" extracted field")}{extracted.length === 1 ? '' : 's'}</span>}
+                            {extracted.length > 0 && <span className="text-slate-500">{formatPortalNumber(extracted.length)} {translatePortalText(extracted.length === 1 ? 'extracted field' : 'extracted fields')}</span>}
                           </div>
                           {extracted.length > 0 && (
                             <div className="mt-2 grid gap-1 sm:grid-cols-2">
@@ -869,14 +921,14 @@ export default function AdminBoatApprovals() {
                 <button className="btn-ghost !text-rose-500"
                   onClick={() => { setDetail(null); setRejecting(detail); setReason('') }}>
                   {translatePortalText("\r\n                  Reject\r\n                ")}</button>
-                <button className="btn-admin"
-                  onClick={() => act(detail, () => adminApi.approveBoat(boatId(detail)), `"${detail.name}" approved — now live`)}>
+                <button className="btn-admin disabled:opacity-60" disabled={!!busyId}
+                  onClick={() => void approveWithChecks(detail)}>
                   <ShieldCheck size={14} /> {translatePortalText("Approve Boat")}
                 </button>
               </>)}
               {detail.approvalStatus === 'rejected' && (
-                <button className="btn-admin"
-                  onClick={() => act(detail, () => adminApi.approveBoat(boatId(detail)), `"${detail.name}" approved — now live`)}>
+                <button className="btn-admin disabled:opacity-60" disabled={!!busyId}
+                  onClick={() => void approveWithChecks(detail)}>
                   <Check size={14} /> {translatePortalText("Approve Boat")}
                 </button>
               )}

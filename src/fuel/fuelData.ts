@@ -9,7 +9,7 @@ import { activeCurrency as displayCurrency, convert } from '../currency'
 // ─────────────────────────────────────────────────────────────
 import { avatar } from '../format'
 import { fileUrl } from '../api'
-import { formatPortalCurrency, formatPortalDate, formatPortalTime, getPortalLanguage, portalLocale } from '../i18n/runtime'
+import { formatPortalCurrency, formatPortalDate, formatPortalTime, getPortalLanguage, portalLocale, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 import type {
   ApiCreditAccount,
   ApiFuelBooking,
@@ -37,7 +37,6 @@ export { avatar } from '../format'
 // Team & Access invite/edit form so the two never drift apart.
 export const FUEL_PERMISSION_LABELS: Record<string, string> = {
   calendar: 'Fuel Calendar',
-  tracking: 'Live Tracking',
   bookings: 'Fuel Booking Request',
   deliveries: 'Fuel Booking Management',
   inventory: 'Inventory & Tanks',
@@ -122,6 +121,18 @@ export function shortDate(iso?: string | null): string {
   return Number.isNaN(d.getTime()) ? '—' : formatPortalDate(d, { month: 'short', day: '2-digit' })
 }
 
+/**
+ * "Oct 30", or "Oct 30, 2027" when it falls in another year. For due dates a
+ * year out — a calibration renewed today would otherwise read as due today.
+ */
+export function dueDate(iso?: string | null): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  if (d.getFullYear() === new Date().getFullYear()) return shortDate(iso)
+  return formatPortalDate(d, { month: 'short', day: '2-digit', year: 'numeric' })
+}
+
 /** "08:30" in 24-hour time. */
 export function shortTime(iso?: string | null): string {
   if (!iso) return '—'
@@ -155,7 +166,17 @@ export function relativeTime(iso?: string | null): string {
 /** Lead time in hours rendered the way suppliers quote it — "24 h" / "5 d". */
 export function leadTimeLabel(hours: number): string {
   if (!hours) return '—'
-  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`
+  return hours < 48
+    ? translatePortalTemplate('{{n}} h', { n: hours })
+    : translatePortalTemplate('{{n}} d', { n: Math.round(hours / 24) })
+}
+
+/** A product's unit as the operator reads it: "gal" → "غالون" in Arabic. The stored value is unchanged. */
+export function fuelUnit(unit?: string | null): string {
+  if (!unit) return ''
+  if (getPortalLanguage() !== 'ar') return unit
+  const ar: Record<string, string> = { gal: 'غالون', L: 'لتر', l: 'لتر', kg: 'كجم', kWh: 'ك.و.س', qt: 'ربع غالون' }
+  return ar[unit] ?? unit
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -296,7 +317,7 @@ export function toSupplier(s: ApiFuelSupplier, productName: (key: string) => str
     name: s.name,
     contact: s.contactName || '—',
     phone: s.phone || '—',
-    fuels: s.productKeys.length ? s.productKeys.map(productName).join(' · ') : 'All products',
+    fuels: s.productKeys.length ? s.productKeys.map(productName).join(' · ') : translatePortalText('All products'),
     rating: Math.round(s.rating),
     leadTime: leadTimeLabel(s.leadTimeHours),
     lastOrder: shortDate(s.lastOrderAt),
@@ -328,21 +349,19 @@ export const BOOKING_ACTION: Record<string, 'accept' | 'reject' | 'schedule' | '
   Cancelled: 'cancel',
 }
 
-export type BookingMethodLabel = 'Dockside' | 'Fuel Barge' | 'Fuel Truck' | 'Mobile Unit'
+export type BookingMethodLabel = 'At the fuel dock' | 'Fuel Barge' | 'Fuel Truck' | 'Mobile Unit'
 
+/**
+ * Fuel is served at the station only — the boat comes alongside the fuel dock —
+ * so every new order is `dockside`. The other labels stay so orders placed
+ * while delivery to the berth existed still read correctly.
+ */
 const METHOD_LABEL: Record<FuelMethod, BookingMethodLabel> = {
-  dockside: 'Dockside',
+  dockside: 'At the fuel dock',
   barge: 'Fuel Barge',
   truck: 'Fuel Truck',
   mobile_unit: 'Mobile Unit',
 }
-export const METHOD_VALUE: Record<BookingMethodLabel, FuelMethod> = {
-  Dockside: 'dockside',
-  'Fuel Barge': 'barge',
-  'Fuel Truck': 'truck',
-  'Mobile Unit': 'mobile_unit',
-}
-export const METHOD_LABELS = Object.keys(METHOD_VALUE) as BookingMethodLabel[]
 
 const PRIORITY_LABEL: Record<FuelPriority, 'Low' | 'Medium' | 'High' | 'Critical'> = {
   low: 'Low',
@@ -400,7 +419,7 @@ function portraitFor(seed: string): string {
 
 export function toBooking(b: ApiFuelBooking): FuelBooking {
   const customer = typeof b.customer === 'object' && b.customer ? b.customer : null
-  const name = customer?.name ?? b.customerName ?? 'Walk-in'
+  const name = customer?.name ?? b.customerName ?? translatePortalText('Walk-in')
   const isPaid = !!b.payment || (b as any).paymentStatus === 'paid' || b.status === 'completed'
   return {
     id: b._id,
@@ -409,13 +428,13 @@ export function toBooking(b: ApiFuelBooking): FuelBooking {
     customerId: customer?._id,
     avatar: (customer?.avatar ? fileUrl(customer.avatar) : null) || portraitFor(customer?._id ?? name),
     boat: b.boatName ?? '—',
-    boatLen: b.boatLengthFt ? `${b.boatLengthFt} ft` : '—',
+    boatLen: b.boatLengthFt ? translatePortalTemplate('{{n}} ft', { n: b.boatLengthFt }) : '—',
     fuel: b.fuelType,
     qty: b.quantity,
-    method: METHOD_LABEL[b.method] ?? 'Dockside',
+    method: METHOD_LABEL[b.method] ?? 'At the fuel dock',
     location: b.location ?? '—',
     date: shortDate(b.scheduledAt ?? b.createdAt),
-    time: b.scheduledAt ? shortTime(b.scheduledAt) : b.emergency ? 'ASAP' : '—',
+    time: b.scheduledAt ? shortTime(b.scheduledAt) : b.emergency ? translatePortalText('ASAP') : '—',
     scheduledAt: b.scheduledAt,
     rescheduleProposal: b.rescheduleProposal,
     status: BOOKING_STATUS[b.status] ?? 'New',
@@ -497,7 +516,7 @@ export function toVehicle(v: ApiFuelVehicle): Vehicle {
     status: VEHICLE_STATUS[v.status] ?? 'Available',
     driver: driverName,
     driverAvatar: (driver?.avatar ? fileUrl(driver.avatar) : null) || portraitFor(driverName),
-    speed: v.speed != null ? `${v.speed} ${v.speedUnit ?? 'kn'}` : '0 kn',
+    speed: v.speed != null && (v.speedUnit ?? 'kn') !== 'kn' ? `${v.speed} ${v.speedUnit}` : translatePortalTemplate('{{n}} kn', { n: v.speed ?? 0 }),
     lat: v.latitude ?? 0,
     lng: v.longitude ?? 0,
     image: (v.image ? fileUrl(v.image) : null) || VEHICLE_IMAGE[type],
@@ -556,16 +575,16 @@ export function toDelivery(d: ApiFuelDelivery): Delivery {
     customer: booking?.customer?.name ?? booking?.customerName ?? '—',
     boat: booking?.boatName ?? '—',
     // A dockside fill is dispatched to a pump rather than a vehicle.
-    vehicle: vehicle?.name ?? pump?.name ?? 'Dockside',
+    vehicle: vehicle?.name ?? pump?.name ?? translatePortalText('Dockside'),
     driver: driverName,
     driverAvatar: (driver?.avatar ? fileUrl(driver.avatar) : null) || portraitFor(driverName),
     fuel: d.productKey,
     qty: d.quantity,
     status: DELIVERY_STATUS[d.status] ?? 'Assigned',
-    eta: d.status === 'fueling' ? 'now' : d.etaAt ? shortTime(d.etaAt) : '—',
+    eta: d.status === 'fueling' ? translatePortalText('now') : d.etaAt ? shortTime(d.etaAt) : '—',
     progress: d.progress,
-    distance: d.distanceNm != null ? `${d.distanceNm} nm` : '—',
-    route: d.route ?? (pump ? `Dockside · ${pump.name}` : '—'),
+    distance: d.distanceNm != null ? translatePortalTemplate('{{n}} nm', { n: d.distanceNm }) : '—',
+    route: d.route ?? (pump ? `${translatePortalText('Dockside')} · ${pump.name}` : '—'),
   }
 }
 
@@ -597,9 +616,9 @@ export function toPump(p: ApiFuelPump): Pump {
     // Overdue calibration overrides whatever the operator last set — the
     // backend refuses to dispense through it either way.
     status: p.calibrationOverdue ? 'Calibration due' : (label[p.status] ?? 'Offline'),
-    flow: p.flowRate != null ? `${p.flowRate} ${p.flowUnit ?? 'gal/min'}` : '—',
+    flow: p.flowRate != null ? `${p.flowRate} ${translatePortalText(p.flowUnit ?? 'gal/min')}` : '—',
     totalizer: p.totalizer,
-    calDue: p.calibrationDueAt ? shortDate(p.calibrationDueAt) : '—',
+    calDue: dueDate(p.calibrationDueAt),
     calibrationOverdue: p.calibrationOverdue,
   }
 }
@@ -633,7 +652,7 @@ export function toDispense(d: ApiFuelDispense): DispenseEntry {
     after: d.totalizerAfter,
     amount: d.amount,
     operator: d.operatorName ?? '—',
-    customer: d.customerName ?? 'Walk-in',
+    customer: d.customerName ?? translatePortalText('Walk-in'),
     boat: d.boatName ?? '—',
   }
 }
@@ -715,7 +734,7 @@ const INVOICE_STATUS: Record<string, FuelInvoice['status']> = {
 
 export function toInvoice(i: ApiFuelInvoice): FuelInvoice {
   const customer = typeof i.customer === 'object' && i.customer ? i.customer : null
-  const name = customer?.name ?? i.customerName ?? 'Walk-in'
+  const name = customer?.name ?? i.customerName ?? translatePortalText('Walk-in')
   return {
     id: i._id,
     number: i.invoiceNumber,
@@ -757,7 +776,7 @@ export function toCreditAccount(a: ApiCreditAccount): CreditAccount {
     company: a.company,
     limit: a.creditLimit,
     balance: a.balance,
-    terms: `Net ${a.termsDays}`,
+    terms: translatePortalTemplate('Net {{n}}', { n: a.termsDays }),
     status: CREDIT_STATUS[a.status] ?? 'Good standing',
   }
 }

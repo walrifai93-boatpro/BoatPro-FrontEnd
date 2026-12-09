@@ -310,15 +310,22 @@ export function asIssued(n: number | null | undefined, currency: string = BASE_C
   return formatMoney(n, currency, { display: currency });
 }
 
+/**
+ * Marinas run on the platform clock (Saudi Arabia). Times and dates are shown
+ * in it whatever the browser's zone, so an arrival scheduled for 14:00 reads
+ * 14:00 for every operator — it read 11:00 in a UTC browser and 16:30 in India.
+ */
+export const PLATFORM_TIME_ZONE = 'Asia/Riyadh';
+
 export function fmtDate(value?: string | Date | null): string {
   if (!value) return '—';
   const d = value instanceof Date ? value : new Date(value);
-  return isNaN(d.getTime()) ? '—' : formatPortalDate(d, { day: '2-digit', month: 'short', year: 'numeric' });
+  return isNaN(d.getTime()) ? '—' : formatPortalDate(d, { day: '2-digit', month: 'short', year: 'numeric', timeZone: PLATFORM_TIME_ZONE });
 }
 export function fmtTime(value?: string | Date | null): string {
   if (!value) return '—';
   const d = value instanceof Date ? value : new Date(value);
-  return isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(portalLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+  return isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(portalLocale(), { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: PLATFORM_TIME_ZONE }).format(d);
 }
 export function fmtDateTime(value?: string | Date | null): string {
   if (!value) return '—';
@@ -369,10 +376,25 @@ export function daysUntil(isoDate?: string | null): number | null {
  * Built from the local date parts instead, which is the only way to get the
  * day the person in front of the screen is actually having.
  */
-export const todayIso = () => {
-  const n = new Date();
-  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
-};
+export const todayIso = () =>
+  // The marina's day, not the browser's: an operator abroad (or a browser in
+  // UTC) saw tomorrow's arrivals as today's until 03:00.
+  isoDayIn(new Date(), PLATFORM_TIME_ZONE);
+
+/**
+ * `YYYY-MM-DD` for `d` as the calendar reads in `timeZone`.
+ *
+ * Assembled from the formatter's parts. Formatting with the `en-CA` locale and
+ * trusting it to read `YYYY-MM-DD` broke in Chrome builds whose locale data
+ * gives `10/30/2026`: compared as text, every date then looked "in the future"
+ * (the document form refused a January issue date in October).
+ */
+export function isoDayIn(d: Date, timeZone: string): string {
+  if (isNaN(d.getTime())) return ''
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d)
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')}`
+}
 
 /** The same conversion for an arbitrary date. */
 export const localIso = (d: Date) =>
@@ -453,7 +475,10 @@ export function weatherText(code: number | null | undefined): string {
 export function windDir(deg: number | null | undefined): string {
   if (deg === null || deg === undefined) return '';
   const points = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
-  return points[Math.round(deg / 22.5) % 16];
+  const point = points[Math.round(deg / 22.5) % 16];
+  if (!isPortalArabic()) return point;
+  const ar: Record<string, string> = { N: 'شمال', E: 'شرق', S: 'جنوب', W: 'غرب' };
+  return point.split('').map((c) => ar[c] ?? c).join('-');
 }
 
 /**

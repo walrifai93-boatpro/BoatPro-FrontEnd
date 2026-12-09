@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { fuelApi, type ApiFuelStation } from '../fuelApi';
 import { toast, Modal } from '../../ui';
-import { translatePortalText } from '../../i18n/runtime'
+import { formatPortalNumber, isPortalArabic, serverText, translatePortalText } from '../../i18n/runtime'
 
 export interface MissingDetailItem {
   id: string;
@@ -193,7 +193,7 @@ export default function FuelStatusBanner({
             <button
               onClick={() => setChecklistOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/40 bg-white/80 dark:bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-rose-900 dark:text-rose-200 shadow-xs hover:bg-rose-50 dark:hover:bg-rose-950 transition"
-            >{translatePortalText("Fix Details (")}{criticalItems.length})
+            >{translatePortalText("Fix Details (")}{formatPortalNumber(criticalItems.length)})
             </button>
             <button
               disabled={submitting || !completeness.isComplete}
@@ -229,7 +229,7 @@ export default function FuelStatusBanner({
             <button
               onClick={() => setChecklistOpen(true)}
               className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-white/70 dark:bg-slate-900/70 px-2.5 py-1 text-[11px] font-medium text-emerald-900 dark:text-emerald-200 hover:bg-emerald-50 transition"
-            >{translatePortalText("Profile Score: ")}{score}%
+            >{translatePortalText("Profile Score: ")}{formatPortalNumber(score)}{isPortalArabic() ? '٪' : '%'}
             </button>
             <button
               disabled={publishing}
@@ -285,13 +285,13 @@ export default function FuelStatusBanner({
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-display text-sm font-bold text-amber-950 dark:text-amber-100">{translatePortalText("Fuel Station Incomplete (")}{score}{translatePortalText("% Ready)")}</span>
+                <span className="font-display text-sm font-bold text-amber-950 dark:text-amber-100">{translatePortalText("Fuel Station Incomplete (")}{formatPortalNumber(score)}{translatePortalText("% Ready)")}</span>
                 {completeness.isComplete && score >= 80 ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30">
                     <CheckCircle2 size={11} />{translatePortalText(" Ready for Verification")}</span>
                 ) : (
                   <span className="inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 ring-1 ring-amber-500/30">
-                    {criticalItems.length}{translatePortalText(" Critical ")}{criticalItems.length === 1 ? translatePortalText("Item") : translatePortalText("Items")}{translatePortalText(" Missing")}</span>
+                    {formatPortalNumber(criticalItems.length)}{translatePortalText(" Critical ")}{criticalItems.length === 1 ? translatePortalText("Item") : translatePortalText("Items")}{translatePortalText(" Missing")}</span>
                 )}
               </div>
 
@@ -306,7 +306,7 @@ export default function FuelStatusBanner({
                   />
                 </div>
                 <span className="text-[11px] font-semibold text-amber-900/80 dark:text-amber-200/80">
-                  {completeness.passedChecks}/{completeness.totalChecks}{translatePortalText(" requirements")}</span>
+                  {formatPortalNumber(completeness.passedChecks)}/{formatPortalNumber(completeness.totalChecks)}{translatePortalText(" requirements")}</span>
               </div>
             </div>
           </div>
@@ -319,7 +319,7 @@ export default function FuelStatusBanner({
                 onClick={() => handleQuickFix(item)}
                 className="group inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-white/90 dark:bg-slate-900/90 px-3 py-1.5 text-xs font-semibold text-amber-950 dark:text-amber-100 shadow-xs hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950 transition"
               >
-                <span>{translatePortalText("FIX: ")}{translatePortalText(item.title)}</span>
+                <span>{translatePortalText("FIX: ")}{serverText(item, 'title')}</span>
                 <ChevronRight size={13} className="text-amber-600 group-hover:translate-x-0.5 transition-transform rtl:rotate-180" />
               </button>
             ))}
@@ -327,7 +327,7 @@ export default function FuelStatusBanner({
             <button
               onClick={() => setChecklistOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-amber-600/30 bg-amber-500/10 dark:bg-amber-950/30 px-3 py-1.5 text-xs font-bold text-amber-950 dark:text-amber-200 hover:bg-amber-500/20 transition"
-            >{translatePortalText("Checklist (")}{missingItems.length})
+            >{translatePortalText("Checklist (")}{formatPortalNumber(missingItems.length)})
             </button>
 
             {completeness.isComplete && score >= 80 && (
@@ -357,7 +357,7 @@ export default function FuelStatusBanner({
                 </p>
               </div>
               <div className="text-right">
-                <span className="font-display text-2xl font-black text-slate-900 dark:text-white">{score}%</span>
+                <span className="font-display text-2xl font-black text-slate-900 dark:text-white">{formatPortalNumber(score)}{isPortalArabic() ? '٪' : '%'}</span>
                 <span className="block text-[10px] uppercase tracking-wider font-bold text-slate-400">{translatePortalText("Readiness")}</span>
               </div>
             </div>
@@ -373,7 +373,7 @@ export default function FuelStatusBanner({
 
           {/* Missing Items List */}
           <div className="space-y-3">
-            <h5 className="font-display text-xs font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Items Requiring Attention (")}{missingItems.length})
+            <h5 className="font-display text-xs font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Items Requiring Attention (")}{formatPortalNumber(missingItems.length)})
             </h5>
 
             {missingItems.length === 0 ? (
@@ -394,7 +394,7 @@ export default function FuelStatusBanner({
                       </span>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-slate-900 dark:text-white">{translatePortalText(item.title)}</span>
+                          <span className="font-bold text-sm text-slate-900 dark:text-white">{serverText(item, 'title')}</span>
                           <span
                             className={`rounded-full px-2 py-0.2 text-[10px] font-black uppercase ${
                               item.severity === 'critical'
@@ -405,14 +405,14 @@ export default function FuelStatusBanner({
                             {translatePortalText(item.severity)}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">{translatePortalText(item.description)}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">{serverText(item, 'description')}</p>
                       </div>
                     </div>
                     <button
                       onClick={() => handleQuickFix(item)}
                       className="shrink-0 rounded-lg bg-sand dark:bg-slate-800 hover:bg-ocean-100 dark:hover:bg-ocean-950 text-ocean-700 dark:text-ocean-300 px-3 py-1.5 text-xs font-bold transition flex items-center gap-1"
                     >
-                      {translatePortalText(item.actionLabel)} <ChevronRight size={12} className="rtl:rotate-180" />
+                      {serverText(item, 'actionLabel')} <ChevronRight size={12} className="rtl:rotate-180" />
                     </button>
                   </div>
                 ))}

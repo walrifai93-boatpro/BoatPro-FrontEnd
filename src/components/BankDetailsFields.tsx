@@ -10,7 +10,7 @@ import {
   type BankDetailsErrors,
   type BankDetailsValue,
 } from '../utils/iban'
-import { translatePortalText } from '../i18n/runtime'
+import { isPortalArabic, translatePortalText } from '../i18n/runtime'
 
 
 /**
@@ -98,7 +98,7 @@ export function BankDetailsFields({
              recognises as right or wrong immediately. */
           <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
             <CheckCircle2 size={12} />
-            {bank ? `${translatePortalText('Recognised as')} ${bank.nameEn}` : translatePortalText('Valid IBAN — add the bank name')}
+            {bank ? `${translatePortalText('Recognised as')} ${isPortalArabic() ? bank.nameAr : bank.nameEn}` : translatePortalText('Valid IBAN — add the bank name')}
           </p>
         ) : null}
       </div>

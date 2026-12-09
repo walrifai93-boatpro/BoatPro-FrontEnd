@@ -4,7 +4,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { Search, MapPin, Loader2, Crosshair } from 'lucide-react'
 import { mapsApi, type GeoResult } from '../api'
-import { formatPortalNumber, translatePortalText } from '../i18n/runtime'
+import { formatPortalNumber, translatePortalText, translatePortalTemplate } from '../i18n/runtime'
 
 
 // ── Live marina location picker ───────────────────────────────────────────
@@ -56,9 +56,14 @@ export default function MarinaLocationPicker({
 
   const reverse = (lat: number, lng: number) => {
     setResolving(true)
+    // A failed lookup (or one the server could not resolve) saves "Location
+    // pinned", never the coordinates as text — they were stored as the
+    // address and shown as a place ("21.48580, 39.19250").
+    const pinned = translatePortalText('Location pinned')
+    const isCoordText = (a?: string) => !a || /^\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*$/.test(a)
     mapsApi.reverse(lat, lng)
-      .then((r) => onChange({ latitude: lat, longitude: lng, address: r.data.address }))
-      .catch(() => onChange({ latitude: lat, longitude: lng, address: `${lat.toFixed(5)}, ${lng.toFixed(5)}` }))
+      .then((r) => onChange({ latitude: lat, longitude: lng, address: isCoordText(r.data.address) ? pinned : r.data.address }))
+      .catch(() => onChange({ latitude: lat, longitude: lng, address: pinned }))
       .finally(() => setResolving(false))
   }
 
@@ -93,7 +98,7 @@ export default function MarinaLocationPicker({
           />
           {missed && results.length === 0 && (
             <p className="mt-1.5 text-[11px] font-semibold text-amber-700">
-              {translatePortalText('No places found for')} “{missed}”. {translatePortalText('Try one word (e.g. Obhur), or click the map to drop the pin.')}
+              {translatePortalTemplate('No places found for “{{query}}”. Try one word (e.g. Obhur), or click the map to drop the pin.', { query: String(missed) })}
             </p>
           )}
           {results.length > 0 && (

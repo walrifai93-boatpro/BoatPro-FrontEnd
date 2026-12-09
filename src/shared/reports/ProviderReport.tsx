@@ -63,6 +63,7 @@ export function ProviderReport({ tone }: { tone: Tone }) {
 
   const [options, setOptions] = React.useState<Option[] | null>(null)
   const [optionsError, setOptionsError] = React.useState('')
+  const [optionsAttempt, setOptionsAttempt] = React.useState(0)
   const [picking, setPicking] = React.useState(!providerId)
   const [period, setPeriod] = React.useState<ProviderPeriod>('all')
 
@@ -74,6 +75,7 @@ export function ProviderReport({ tone }: { tone: Tone }) {
 
   React.useEffect(() => {
     let alive = true
+    setOptionsError('')
     reportApi
       .filters(KEY)
       .then(res => {
@@ -82,7 +84,7 @@ export function ProviderReport({ tone }: { tone: Tone }) {
       })
       .catch(e => { if (alive) setOptionsError(errorMessage(e) || translatePortalText('Could not load the provider list')) })
     return () => { alive = false }
-  }, [])
+  }, [optionsAttempt])
 
   const range = React.useMemo(
     () => (period === 'all' ? { from: ALL_TIME_FROM, to: isoDay(new Date()) } : resolvePeriod(period)),
@@ -160,7 +162,7 @@ export function ProviderReport({ tone }: { tone: Tone }) {
             <DownloadMenu
               tone={tone}
               disabled={!run || !run.rows.length}
-              disabledReason={translatePortalText('Pick a provider first')}
+              disabledReason={translatePortalText(run ? 'Nothing to download for this provider' : 'Pick a provider first')}
               downloading={downloading}
               onPick={download}
             />
@@ -172,7 +174,8 @@ export function ProviderReport({ tone }: { tone: Tone }) {
       <section aria-label={translatePortalText('Report settings')} className="card relative mb-5 p-4">
         {busy && <span className="rv-progress" />}
         {optionsError ? (
-          <ErrorNotice message={optionsError} />
+          // With no retry the picker was gone until a full page reload.
+          <ErrorNotice message={optionsError} onRetry={() => setOptionsAttempt(n => n + 1)} />
         ) : picking || !providerId ? (
           <ProviderPicker
             options={options}
@@ -449,7 +452,7 @@ function FactCard({ section }: { section: Section }) {
           <div key={`${r.item}-${i}`} className="flex items-start justify-between gap-4 px-4 py-2.5">
             <dt className="min-w-0 text-sm text-slate-600">
               {translatePortalText(r.item)}
-              {r.detail && <span className="mt-0.5 block text-xs text-slate-400"><bdi>{r.detail}</bdi></span>}
+              {r.detail && <span className="mt-0.5 block text-xs text-slate-400"><bdi>{formatCell(r.detail)}</bdi></span>}
             </dt>
             <dd className="shrink-0 text-end text-sm font-bold tabular-nums text-deep-900">
               <bdi>{typeof r.value === 'number' ? formatPortalNumber(r.value) : translatePortalText(formatCell(r.value))}</bdi>
@@ -463,11 +466,18 @@ function FactCard({ section }: { section: Section }) {
 
 function ListCard({ section }: { section: Section }) {
   const hasDetail = section.rows.some(r => r.detail)
+  /*
+    The server caps each list and closes it with an "…and N more" row. Counting
+    only the rows sent put "20" beside a list of fifty; the closing row carries the
+    rest, so the heading adds it back and shows the real size.
+  */
+  const shown = section.rows.filter(r => !r.item.startsWith('…')).length
+  const more = Number(section.rows.find(r => r.item.startsWith('…'))?.item.match(/(\d+)\s+more/)?.[1] ?? 0)
   return (
     <section className="card overflow-hidden">
       <header className="flex items-baseline gap-2 border-b border-slate-100 px-4 py-3">
         <h2 className="font-display text-[15px] font-bold text-deep-900">{translatePortalText(section.name)}</h2>
-        <span className="text-xs font-semibold text-slate-500">{formatPortalNumber(section.rows.filter(r => !r.item.startsWith('…')).length)}</span>
+        <span className="text-xs font-semibold text-slate-500">{formatPortalNumber(shown + more)}</span>
       </header>
       {/* Fixed columns, so the status sits in the same place in every list on the
           page. On a phone the details move under the name instead of a third column. */}
@@ -481,13 +491,13 @@ function ListCard({ section }: { section: Section }) {
           {section.rows.map((r, i) => (
             <tr key={`${r.item}-${i}`}>
               <td className="px-4 py-2.5 align-top font-semibold text-deep-900">
-                <bdi className="break-words">{r.item}</bdi>
-                {r.detail && <span className="mt-0.5 block text-xs font-normal text-slate-500 sm:hidden"><bdi>{r.detail}</bdi></span>}
+                <bdi className="break-words">{r.item.startsWith('…') ? translatePortalText(r.item) : r.item}</bdi>
+                {r.detail && <span className="mt-0.5 block text-xs font-normal text-slate-500 sm:hidden"><bdi>{formatCell(r.detail)}</bdi></span>}
               </td>
               <td className="px-4 py-2.5 align-top">
                 {r.value !== '' && <StatusPill value={String(r.value)} />}
               </td>
-              {hasDetail && <td className="hidden px-4 py-2.5 align-top text-slate-500 sm:table-cell"><bdi>{r.detail}</bdi></td>}
+              {hasDetail && <td className="hidden px-4 py-2.5 align-top text-slate-500 sm:table-cell"><bdi>{formatCell(r.detail)}</bdi></td>}
             </tr>
           ))}
         </tbody>
@@ -504,6 +514,6 @@ function StatusPill({ value }: { value: string }) {
       : /^(pending|draft|invited|needs review|off duty|on leave)$/.test(v) ? 'bg-amber-50 text-amber-700'
       : /^(rejected|inactive|expired|suspended|blocked|disabled)$/.test(v) ? 'bg-rose-50 text-rose-700'
       : null
-  if (!cls) return <span className="whitespace-nowrap font-semibold tabular-nums text-slate-700"><bdi>{value}</bdi></span>
+  if (!cls) return <span className="whitespace-nowrap font-semibold tabular-nums text-slate-700"><bdi>{formatCell(value)}</bdi></span>
   return <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold ${cls}`}>{translatePortalText(value)}</span>
 }

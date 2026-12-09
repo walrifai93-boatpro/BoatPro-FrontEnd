@@ -117,6 +117,10 @@ function getDutyBadge(dutyStatus?: string, accountStatus?: string, approvalStatu
   return <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-600 border border-emerald-200"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />{translatePortalText(" On Duty")}</span>
 }
 
+/** "tracking" lost its page (that route now redirects to the dashboard), so it
+ *  opens nothing. The API still accepts it for older records; it isn't offered or shown here. */
+const shownPermission = (p: FuelWorkerPermission) => p !== 'tracking'
+
 function PermissionGrid({
   value,
   onChange,
@@ -129,7 +133,7 @@ function PermissionGrid({
   }
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-      {FUEL_WORKER_PERMISSIONS.map((key) => (
+      {FUEL_WORKER_PERMISSIONS.filter(shownPermission).map((key) => (
         <label
           key={key}
           className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm font-semibold transition ${
@@ -203,7 +207,7 @@ export default function FuelWorkers() {
       {
         key: 'permission',
         label: translatePortalText("Page access"),
-        options: [...new Set(workers.flatMap(w => w.permissions ?? []))]
+        options: [...new Set(workers.flatMap(w => (w.permissions ?? []).filter(shownPermission)))]
           .sort()
           .map(v => ({ value: String(v), label: translatePortalText(FUEL_PERMISSION_LABELS[String(v)] ?? String(v).replace(/_/g, ' ')) })),
         get: (w) => (w.permissions ?? []).join(','),
@@ -464,7 +468,7 @@ export default function FuelWorkers() {
           >
             <option value={ALL_STATIONS}>{translatePortalText("📍 All Locations (")}{stations.length})</option>
             {stations.map((st) => (
-              <option key={st.id} value={st.id}>📍 {localizedField<string>(st, 'name', st.name)}{st.city ? ` (${localizedField<string>(st, 'city', st.city)})` : translatePortalText("")}</option>
+              <option key={st.id} value={st.id}>{st.isActive === false ? translatePortalText('⏸ [Closed] ') : '📍 '}{localizedField<string>(st, 'name', st.name)}{st.city ? ` (${localizedField<string>(st, 'city', st.city)})` : translatePortalText("")}</option>
             ))}
           </select>
         </div>
@@ -534,7 +538,7 @@ export default function FuelWorkers() {
                   {w.permissions.length === 0 ? (
                     <span className="text-xs text-slate-400">{translatePortalText("Dashboard only")}</span>
                   ) : (
-                    w.permissions.map((p) => (
+                    w.permissions.filter(shownPermission).map((p) => (
                       <span key={p} className="rounded-full bg-sand px-2 py-0.5 text-[10px] font-bold text-slate-600 border border-slate-200/60">
                         {translatePortalText(FUEL_PERMISSION_LABELS[p] ?? p)}
                       </span>
@@ -713,7 +717,7 @@ export default function FuelWorkers() {
                 {viewingWorker.permissions.length === 0 ? (
                   <span className="text-xs text-slate-500">{translatePortalText("Dashboard only")}</span>
                 ) : (
-                  viewingWorker.permissions.map((p) => (
+                  viewingWorker.permissions.filter(shownPermission).map((p) => (
                     <span key={p} className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-deep-900">
                       <CheckCircle2 size={13} className="text-amber-600" />
                       {translatePortalText(FUEL_PERMISSION_LABELS[p] ?? p)}
@@ -791,7 +795,7 @@ export default function FuelWorkers() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="label">{translatePortalText("Phone Number")}</label>
-                <input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} placeholder="+971 50 123 4567" className="input" />
+                <input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} placeholder="+966 5X XXX XXXX" className="input" />
               </div>
               <div>
                 <label className="label">{translatePortalText("Role / Designation")}</label>
@@ -819,7 +823,7 @@ export default function FuelWorkers() {
               <div>
                 <label className="label">{translatePortalText("Assigned Station Location")}</label>
                 <select value={editStation} onChange={(e) => setEditStation(e.target.value)} className="input">
-                  {stations.map((st) => (
+                  {stations.filter((st) => st.isActive !== false || st.id === editStation).map((st) => (
                     <option key={st.id} value={st.id}>📍 {localizedField<string>(st, 'name', st.name)}{st.city ? ` (${localizedField<string>(st, 'city', st.city)})` : translatePortalText("")}</option>
                   ))}
                 </select>
@@ -945,7 +949,7 @@ export default function FuelWorkers() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="label">{translatePortalText("Phone Number")}</label>
-                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+971 50 123 4567" className="input" />
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+966 5X XXX XXXX" className="input" />
               </div>
               <div>
                 <label className="label">{translatePortalText("Role / Designation")}</label>
@@ -961,7 +965,7 @@ export default function FuelWorkers() {
               <div>
                 <label className="label">{translatePortalText("Assigned Station Location")}</label>
                 <select value={station} onChange={(e) => setStation(e.target.value)} className="input">
-                  {stations.map((st) => (
+                  {stations.filter((st) => st.isActive !== false || st.id === station).map((st) => (
                     <option key={st.id} value={st.id}>📍 {localizedField<string>(st, 'name', st.name)}{st.city ? ` (${localizedField<string>(st, 'city', st.city)})` : translatePortalText("")}</option>
                   ))}
                 </select>
@@ -1001,7 +1005,7 @@ export default function FuelWorkers() {
             <div>
               <label className="label">{translatePortalText("New Station Location")}</label>
               <select value={reassignTarget} onChange={(e) => setReassignTarget(e.target.value)} className="input">
-                {stations.map((st) => (
+                {stations.filter((st) => st.isActive !== false).map((st) => (
                   <option key={st.id} value={st.id}>📍 {localizedField<string>(st, 'name', st.name)}{st.city ? ` (${localizedField<string>(st, 'city', st.city)})` : translatePortalText("")}</option>
                 ))}
               </select>

@@ -14,13 +14,13 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Check, Loader2, MoreHorizontal, MinusCircle, XCircle } from 'lucide-react';
 import type { UploadItem, UploadStatus, UploadSummary } from './upload';
-import { translatePortalText } from '../i18n/runtime'
+import { formatPortalNumber, isPortalArabic, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 
 
 const DEFAULT_LABELS: Record<UploadStatus, string> = {
   waiting: 'Waiting…',
   uploading: 'Uploading',
-  processing: 'Processing…',
+  processing: 'Finishing up…',
   done: 'Uploaded',
   error: 'Upload failed',
   cancelled: 'Cancelled',
@@ -54,7 +54,7 @@ export function UploadList<TMeta>({
       <AnimatePresence initial={false}>
         {items.map((item) => {
           const showBar = item.status === 'uploading';
-          const statusText = item.status === 'uploading' ? `${copy.uploading} ${item.progress}%` : copy[item.status];
+          const statusText = item.status === 'uploading' ? `${translatePortalText(copy.uploading)} ${formatPortalNumber(item.progress)}${isPortalArabic() ? '٪' : '%'}` : translatePortalText(copy[item.status]);
 
           return (
             <motion.div
@@ -81,7 +81,7 @@ export function UploadList<TMeta>({
                         : 'text-slate-500'
                   }`}
                 >
-                  {item.status === 'error' && item.error ? `${copy.error} — ${item.error}` : statusText}
+                  {item.status === 'error' && item.error ? `${translatePortalText(copy.error)} — ${translatePortalText(item.error)}` : statusText}
                 </p>
 
                 {showBar && (
@@ -91,7 +91,7 @@ export function UploadList<TMeta>({
                     aria-valuenow={item.progress}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-label={translatePortalText(`${item.name} upload progress`)}
+                    aria-label={translatePortalTemplate('Upload progress for {{name}}', { name: item.name })}
                   >
                     <div
                       className="h-full rounded-full bg-ocean-500 transition-[width] duration-200"
@@ -142,8 +142,8 @@ export function UploadSummaryLine({
 }) {
   if (summary.total < 2) return null;
 
-  const parts = [`${summary.done} / ${summary.total} uploaded`];
-  if (summary.failed) parts.push(`${summary.failed} failed`);
+  const parts = [translatePortalTemplate('{{done}} of {{total}} files uploaded', { done: summary.done, total: summary.total })];
+  if (summary.failed) parts.push(translatePortalTemplate('{{count}} could not be uploaded', { count: summary.failed }));
 
   return (
     <div className="flex items-center justify-between px-1 pt-1" role="status" aria-live="polite">
@@ -154,7 +154,7 @@ export function UploadSummaryLine({
           onClick={onRetryAllFailed}
           className="text-[11.5px] font-bold text-ocean-600 underline underline-offset-2"
         >
-          {translatePortalText("Retry failed\n        ")}</button>
+          {translatePortalText("Try the failed ones again")}</button>
       )}
     </div>
   );

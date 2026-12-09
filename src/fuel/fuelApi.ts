@@ -157,6 +157,14 @@ export interface ApiFuelPump {
   calibrationDueAt?: string
   lastCalibratedAt?: string
   calibrationOverdue: boolean
+  /** The station (location) the pump is installed at. */
+  station?: string
+}
+
+/** What `PATCH /pumps/:id` accepts — the code is fixed once created. */
+export type FuelPumpUpdate = Partial<Pick<ApiFuelPump, 'name' | 'productKey' | 'status' | 'flowRate' | 'flowUnit' | 'calibrationDueAt'>> & {
+  /** false retires the pump: it leaves the list, its dispense history stays. */
+  isActive?: boolean
 }
 
 export interface ApiFuelDispense {
@@ -313,7 +321,11 @@ export interface ApiFuelCoupon {
   _id: string
   code: string
   description?: string
-  discountPct: number
+  discountType?: 'percent' | 'amount'
+  discountPct?: number
+  discountAmount?: number
+  maxDiscount?: number
+  perUserLimit?: number
   scope: string
   expiresAt?: string
   usageLimit?: number
@@ -505,6 +517,8 @@ export interface ApiFuelOverview {
   pendingBookings: ApiFuelBooking[]
   emergencyBooking: ApiFuelBooking | null
   activeDeliveries: ApiFuelDelivery[]
+  /** Accepted, scheduled or fuelling — boats due at, or alongside, the fuel dock. */
+  openOrders?: ApiFuelBooking[]
   alerts: ApiFuelNotification[]
   kpis: {
     revenueMonth: number
@@ -512,6 +526,8 @@ export interface ApiFuelOverview {
     salesToday: number
     volumeToday: number
     pendingOrders: number
+    /** Orders taken and not yet finished. Absent from a backend older than station-only fuel. */
+    openOrders?: number
     activeDeliveries: number
     completedToday: number
     lowStockAlerts: number
@@ -614,6 +630,8 @@ export interface ApiFuelWorker {
 export interface ApiFuelAccess {
   isOwner: boolean
   permissions: FuelWorkerPermission[]
+  /** A worker's designation, e.g. "Fuel Attendant" (not sent for the owner). */
+  role?: string
 }
 
 export interface ApiFuelQuote {
@@ -761,9 +779,9 @@ export const fuelApi = {
 
   // Pumps & dispensing
   pumps: (stationId?: string) => get<Ok<{ pumps: ApiFuelPump[] }>>('/pumps', { stationId }),
-  createPump: (data: { code: string; stationId?: string; name: string; productKey: string; flowRate?: number; flowUnit?: string }) =>
+  createPump: (data: { code: string; stationId?: string; name: string; productKey: string; status?: PumpStatus; flowRate?: number; flowUnit?: string; calibrationDueAt?: string }) =>
     post<Ok<{ pump: ApiFuelPump }>>('/pumps', data),
-  updatePump: (id: string, data: Partial<ApiFuelPump>) => patch<Ok<{ pump: ApiFuelPump }>>(`/pumps/${id}`, data),
+  updatePump: (id: string, data: FuelPumpUpdate) => patch<Ok<{ pump: ApiFuelPump }>>(`/pumps/${id}`, data),
   calibratePump: (id: string, nextDueAt?: string) => post<Ok<{ pump: ApiFuelPump }>>(`/pumps/${id}/calibrate`, { nextDueAt }),
   deletePump: (id: string) => del<Ok<unknown>>(`/pumps/${id}`),
   dispenses: (params?: { pumpId?: string; productKey?: string; stationId?: string; page?: number; limit?: number }) =>
@@ -877,7 +895,10 @@ export const fuelApi = {
   updatePriceRule: (id: string, data: Partial<ApiPriceRule>) => patch<Ok<{ rule: ApiPriceRule }>>(`/pricing/rules/${id}`, data),
   deletePriceRule: (id: string) => del<Ok<unknown>>(`/pricing/rules/${id}`),
   setTaxes: (taxes: ApiStationTax[]) => put<Ok<{ taxes: ApiStationTax[] }>>('/pricing/taxes', { taxes }),
-  createCoupon: (data: { code: string; description?: string; discountPct: number; expiresAt?: string; usageLimit?: number }) =>
+  createCoupon: (data: {
+    code: string; description?: string; discountType?: 'percent' | 'amount'; discountPct?: number; discountAmount?: number
+    maxDiscount?: number; expiresAt?: string; usageLimit?: number; perUserLimit?: number
+  }) =>
     post<Ok<{ coupon: ApiFuelCoupon }>>('/pricing/coupons', data),
   updateCoupon: (id: string, data: Partial<ApiFuelCoupon>) => patch<Ok<{ coupon: ApiFuelCoupon }>>(`/pricing/coupons/${id}`, data),
   deleteCoupon: (id: string) => del<Ok<unknown>>(`/pricing/coupons/${id}`),

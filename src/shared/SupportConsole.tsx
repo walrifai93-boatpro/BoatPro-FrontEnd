@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { businessNameOf } from '../utils/localizedName'
 import { motion } from 'framer-motion'
 import { Send, RefreshCw, Check, UserPlus, Inbox } from 'lucide-react'
 import {
@@ -16,7 +17,8 @@ import {
 import { toast, Spinner, Avatar } from '../ui'
 import { useAuth } from '../auth'
 import { fmtRelative } from '../live'
-import { onSocket } from '../socket'
+import { getSocket, onSocket } from '../socket'
+import { MessageContent } from './MessageContent'
 import { formatPortalNumber, translatePortalText } from '../i18n/runtime'
 
 
@@ -57,6 +59,21 @@ const PRIORITY_STYLE: Record<SupportPriority, string> = {
   urgent: 'text-rose-600',
 }
 
+/** The case's handling state in words; the raw key ("waiting_customer") read as a code. */
+const HANDLING: Record<string, string> = {
+  ai_active: 'With the AI assistant', queued: 'Waiting for an agent', assigned: 'Assigned',
+  in_progress: 'In progress', waiting_customer: 'Waiting on the requester', waiting_provider: 'Waiting on the business',
+  waiting_internal: 'Waiting on BoatPro', resolved: 'Resolved', closed: 'Closed',
+}
+const handlingLabel = (state?: string) =>
+  translatePortalText(state ? HANDLING[state] ?? state.replace(/_/g, ' ') : 'Loading')
+
+/** Minutes stop reading past an hour ("10,534 min" is a week). */
+const avgReply = (mins: number): { value: number; suffix: string } =>
+  mins < 60 ? { value: mins, suffix: ' min' }
+    : mins < 1440 ? { value: Math.round(mins / 60), suffix: ' hrs' }
+      : { value: Math.round(mins / 1440), suffix: ' days' }
+
 const FILTERS: { key: string; label: string; params: Parameters<typeof supportApi.queue>[0] }[] = [
   { key: 'open', label: 'Needs reply', params: { status: 'open' } },
   { key: 'unassigned', label: 'Unassigned', params: { unassigned: true } },
@@ -72,7 +89,7 @@ const ACTION_KEYS = [...READ_ACTION_KEYS,'customer.correct_profile','customer.ve
   'payment.retry_link','payment.mark_issue','support.reset_ai']
 
 const nameOf = (p: ApiSubscriber | string | undefined): string =>
-  typeof p === 'object' && p ? p.business?.businessName || p.name : ''
+  typeof p === 'object' && p ? businessNameOf(p.business) || p.name : ''
 
 export function SupportConsole({ title = 'Support', sub, refreshKey = 0 }:
   { title?: string; sub?: string; refreshKey?: number }) {
@@ -156,6 +173,30 @@ export function SupportConsole({ title = 'Support', sub, refreshKey = 0 }:
       .finally(() => { if (!cancelled) setLoadingThread(false) })
     return () => { cancelled = true }
   }, [activeId])
+
+  // Live: the requester's replies arrive in the open case without re-selecting it.
+  useEffect(() => {
+    if (!activeId) return
+    const socket = getSocket()
+    const join = () => { socket.emit('chat:join', activeId) }
+    join()
+    socket.on('connect', join)
+    const add = (m?: ApiMessage & { chatId?: string }) => {
+      if (!m || String(m.chatId ?? m.chat) !== activeId) return
+      setMessages(prev => prev.some(x => x._id === m._id) ? prev : [...prev, m])
+    }
+    const offs = [
+      onSocket('message:new', (payload: ApiMessage & { chatId?: string }) => add(payload)),
+      onSocket('chat:updated', (payload: { chatId?: string; message?: ApiMessage }) => {
+        if (payload.message) add({ ...payload.message, chatId: payload.chatId })
+      }),
+    ]
+    return () => {
+      socket.emit('chat:leave', activeId)
+      socket.off('connect', join)
+      offs.forEach(off => off())
+    }
+  }, [activeId])
   useEffect(() => {
     if (isAgent) supportApi.myAvailability().then(r => setAgentScopes(r.data.scopes)).catch(() => setAgentScopes([]))
   }, [isAgent])
@@ -189,7 +230,8 @@ export function SupportConsole({ title = 'Support', sub, refreshKey = 0 }:
       const res = await chatApi.send(activeId, draft.trim())
       // Appended rather than refetched: the reply is already on screen the
       // instant it lands, and the whole page does not flash.
-      setMessages(m => [...m, res.data.message])
+      // The socket can deliver this same message before the request returns.
+      setMessages(m => m.some(x => x._id === res.data.message._id) ? m : [...m, res.data.message])
       setDraft('')
       // Replying takes the ticket and flips it to "answered" server-side, so the
       // row's badge is now stale.
@@ -306,7 +348,7 @@ export function SupportConsole({ title = 'Support', sub, refreshKey = 0 }:
             ['Needs reply', stats.open],
             ['Unassigned', stats.unassigned],
             ['Resolved today', stats.resolvedToday],
-            ['Avg first reply', stats.avgFirstResponseMins, ' min'],
+            ['Avg first reply', avgReply(stats.avgFirstResponseMins).value, avgReply(stats.avgFirstResponseMins).suffix],
           ] as const).map(([label, value, suffix], i) => (
             <motion.div key={label} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
               transition={{ delay: i * 0.04 }} className="card p-3">
@@ -482,7 +524,7 @@ export function SupportConsole({ title = 'Support', sub, refreshKey = 0 }:
                         {!isMine && typeof m.sender === 'object' && m.sender && (
                           <p className="mb-0.5 text-[10px] font-bold opacity-60">{m.sender.name}</p>
                         )}
-                        <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                        <MessageContent m={m} mine={isMine} />
                         <p className={`mt-0.5 text-[10px] ${isMine ? 'text-white/60' : 'text-slate-400'}`}>
                           {fmtRelative(m.createdAt)}
                         </p>
@@ -524,7 +566,7 @@ export function SupportConsole({ title = 'Support', sub, refreshKey = 0 }:
         <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <section className="card space-y-3 p-4">
           <h3 className="font-bold text-deep-900">Case context and private notes</h3>
-          <p className="text-xs text-slate-500">{context?.handlingState || active.support?.handlingState || translatePortalText('Loading')} · {context?.reference}</p>
+          <p className="text-xs text-slate-500">{handlingLabel(context?.handlingState || active.support?.handlingState)} · {context?.reference}</p>
           {context?.handoff && <div className="rounded-xl bg-sand p-3 text-sm">
             <p className="font-semibold">Handoff: {context.handoff.reason}</p>
             <p className="mt-1 whitespace-pre-wrap">{context.handoff.summary || translatePortalText('No summary was available.')}</p>

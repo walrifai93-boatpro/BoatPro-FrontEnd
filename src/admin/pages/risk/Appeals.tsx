@@ -4,8 +4,8 @@ import { RefreshCw, Gavel } from 'lucide-react'
 import { confirmAndRun } from '../../../async'
 import { toast, Spinner, Avatar } from '../../../ui'
 import { riskApi, type RiskAppealRow } from '../../../api'
-import { translatePortalText, formatPortalNumber } from '../../../i18n/runtime'
-import { KIND_META, label, nameOf, when } from './riskShared'
+import { translatePortalText, translatePortalTemplate } from '../../../i18n/runtime'
+import { KIND_META, riskEventLabel, nameOf, when } from './riskShared'
 
 /**
  * Provider appeals against a risk event or a Risk & Fraud decision.
@@ -26,7 +26,7 @@ export function Appeals({ onCount }: { onCount?: (n: number) => void }) {
       setItems(res.data.items)
       if (state === 'pending') onCount?.(res.data.items.length)
     } catch (e) {
-      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load appeals'), 'warn')
+      toast(translatePortalText(e instanceof Error ? e.message : 'Could not load appeals. Please try again.'), 'warn')
     } finally {
       setLoading(false)
     }
@@ -35,12 +35,12 @@ export function Appeals({ onCount }: { onCount?: (n: number) => void }) {
 
   const decide = async (row: RiskAppealRow, decision: 'uphold' | 'reject') => {
     await confirmAndRun({
-      title: translatePortalText(decision === 'uphold' ? 'Uphold this appeal?' : 'Reject this appeal?'),
+      title: translatePortalText(decision === 'uphold' ? 'Accept this appeal?' : 'Turn down this appeal?'),
       body: translatePortalText(decision === 'uphold'
-        ? 'The decision is reversed and anything it added to the provider\'s risk score is taken back. The provider is told.'
-        : 'The decision stands. The provider reads your answer, so say what you checked.'),
+        ? 'The decision is undone and any points it added to the provider\'s risk score are removed. The provider is told.'
+        : 'The decision stays. The provider will read your answer, so say what you checked.'),
       danger: decision === 'reject',
-      confirmLabel: translatePortalText(decision === 'uphold' ? 'Uphold' : 'Reject'),
+      confirmLabel: translatePortalText(decision === 'uphold' ? 'Accept appeal' : 'Turn down'),
       busyLabel: translatePortalText('Saving…'),
       input: {
         label: translatePortalText('Answer to the provider'),
@@ -51,7 +51,7 @@ export function Appeals({ onCount }: { onCount?: (n: number) => void }) {
         multiline: true,
         maxLength: 1000,
       },
-      success: translatePortalText(decision === 'uphold' ? 'Appeal upheld' : 'Appeal rejected'),
+      success: translatePortalText(decision === 'uphold' ? 'Appeal accepted' : 'Appeal turned down'),
       run: async response => {
         await riskApi.decideAppeal(row.target, row.id, decision, response.trim() || undefined)
         await load()
@@ -90,27 +90,27 @@ export function Appeals({ onCount }: { onCount?: (n: number) => void }) {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-[14px] font-extrabold text-deep-900">
-                      {a.target === 'event' ? `${translatePortalText('Risk event')}: ${label(a.kind)}` : translatePortalText(KIND_META[a.kind]?.label ?? a.title)}
+                      {a.target === 'event' ? `${translatePortalText('Risk report')}: ${riskEventLabel(a.kind)}` : translatePortalText(KIND_META[a.kind]?.label ?? a.title)}
                     </p>
-                    {a.weight != null && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">+{formatPortalNumber(a.weight)}</span>}
+                    {a.weight != null && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">{translatePortalTemplate('+{{count}} points', { count: a.weight })}</span>}
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${
                       pending ? 'bg-violet-50 text-violet-700 ring-violet-200' : a.appeal.status === 'upheld' ? 'bg-emerald-50 text-emerald-600 ring-emerald-200' : 'bg-slate-100 text-slate-600 ring-slate-200'
-                    }`}>{translatePortalText(a.appeal.status)}</span>
+                    }`}>{translatePortalText(pending ? 'Waiting' : a.appeal.status === 'upheld' ? 'Accepted' : 'Turned down')}</span>
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
                     <Avatar name={who} size={18} /><span className="font-semibold text-slate-600">{who}</span>
                     {a.provider?.email && <span>· {a.provider.email}</span>}
-                    <span>· {translatePortalText('appealed')} {when(a.appeal.at)}</span>
+                    <span>· {translatePortalText('appealed on')} {when(a.appeal.at)}</span>
                   </div>
                   <p className="mt-2 text-[12px] text-slate-500"><b className="text-slate-600">{translatePortalText('What was decided')}:</b> {a.detail}{a.decisionNote ? ` — ${a.decisionNote}` : ''}</p>
                   <blockquote className="mt-2 rounded-lg border-s-2 border-violet-200 bg-sand px-3 py-2 text-[12px] text-slate-700">{a.appeal.text}</blockquote>
-                  {a.appeal.response && <p className="mt-2 text-[11.5px] text-slate-500"><b>{translatePortalText('Answer')}:</b> {a.appeal.response}</p>}
+                  {a.appeal.response && <p className="mt-2 text-[11.5px] text-slate-500"><b>{translatePortalText('Our answer')}:</b> {a.appeal.response}</p>}
                 </div>
                 {pending && (
                   <div className="flex shrink-0 gap-2">
-                    <button onClick={() => void decide(a, 'reject')} className="btn-ghost !py-1.5 !px-3 !text-[11px]">{translatePortalText('Reject')}</button>
+                    <button onClick={() => void decide(a, 'reject')} className="btn-ghost !py-1.5 !px-3 !text-[11px]">{translatePortalText('Turn down')}</button>
                     <button onClick={() => void decide(a, 'uphold')} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700">
-                      {translatePortalText('Uphold')}
+                      {translatePortalText('Accept appeal')}
                     </button>
                   </div>
                 )}

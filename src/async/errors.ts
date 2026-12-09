@@ -11,7 +11,7 @@
 // working — it just gets better copy.
 // ---------------------------------------------------------------------------
 
-import { translatePortalText } from '../i18n/runtime';
+import { translatePortalTemplate, translatePortalText } from '../i18n/runtime';
 
 export type ApiErrorKind =
   /** Request never reached the server (offline, DNS, CORS, connection refused). */
@@ -57,7 +57,7 @@ const MESSAGES: Record<ApiErrorKind, string> = {
   network: 'Unable to connect to the server. Please check your internet connection and try again.',
   timeout: 'The server took too long to respond. Please try again.',
   auth: 'Your session has expired. Please sign in again.',
-  notFound: "We couldn't find what you were looking for.",
+  notFound: "We couldn't find this. It may have been removed — refresh the page and try again.",
   rateLimit: 'Too many attempts. Please wait a moment and try again.',
   server: 'Something went wrong on our end. Please try again in a moment.',
   validation: 'Please check the information you entered and try again.',
@@ -91,36 +91,72 @@ export function kindForStatus(status: number): ApiErrorKind {
  */
 const FIELD_LABELS: Record<string, string> = {
   depthM: 'Depth at entrance',
-  maxLoaFt: 'Max LOA accepted',
+  maxLoaFt: 'Longest boat accepted',
   contactNumber: 'Phone',
   nameAr: 'Name (Arabic)',
   descriptionAr: 'Description (Arabic)',
-  loaFt: 'Length overall',
-  beamFt: 'Beam',
-  draftFt: 'Draft',
+  loaFt: 'Boat length',
+  beamFt: 'Boat width',
+  draftFt: 'Depth below waterline',
   pricePerHour: 'Price per hour',
   pricePerDay: 'Price per day',
   priceSar: 'Price',
   vhfChannel: 'VHF channel',
   cashCreditLimit: 'Cash credit limit',
   commissionRate: 'Commission rate',
-  maxLoa: 'Max LOA accepted',
-  bookingType: 'Service line',
+  maxLoa: 'Longest boat accepted',
+  bookingType: 'Service type',
   providerId: 'Provider',
   boatId: 'Boat',
   marinaId: 'Marina',
   stationId: 'Station',
   berthId: 'Berth',
-  sku: 'SKU',
+  sku: 'Item code',
   minStock: 'Minimum stock',
-  leadTimeDays: 'Lead time (days)',
+  leadTimeDays: 'Delivery time (days)',
   expiresAt: 'Expiry date',
   issuedAt: 'Issue date',
   startAt: 'Start time',
   endAt: 'End time',
-  etaAt: 'ETA',
-  etdAt: 'ETD',
+  etaAt: 'Expected arrival',
+  etdAt: 'Expected departure',
 };
+
+/**
+ * The validator's stock sentences ("Expected number, received string",
+ * "Number must be greater than or equal to 1") in words a form-filler uses.
+ * Anything not listed is the server's own wording and passes through as is.
+ */
+const PLAIN_VALIDATOR: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/^required$/i, () => translatePortalText('This is required')],
+  [/^expected integer, received float$/i, () => translatePortalText('Enter a whole number')],
+  [/^expected (number|integer|bigint), received \w+$/i, () => translatePortalText('Enter a number')],
+  [/^expected date, received \w+$/i, () => translatePortalText('Enter a valid date')],
+  [/^expected boolean, received \w+$/i, () => translatePortalText('Choose yes or no')],
+  [/^expected (string|array|object), received (undefined|null)$/i, () => translatePortalText('This is required')],
+  [/^number must be greater than or equal to (\S+)$/i, m => translatePortalTemplate('Must be {{value}} or more', { value: m[1] })],
+  [/^number must be greater than (\S+)$/i, m => translatePortalTemplate('Must be more than {{value}}', { value: m[1] })],
+  [/^number must be less than or equal to (\S+)$/i, m => translatePortalTemplate('Must be {{value}} or less', { value: m[1] })],
+  [/^number must be less than (\S+)$/i, m => translatePortalTemplate('Must be less than {{value}}', { value: m[1] })],
+  [/^string must contain at least (\d+) character\(s\)$/i, m => translatePortalTemplate('Must be at least {{count}} characters long', { count: m[1] })],
+  [/^string must contain at most (\d+) character\(s\)$/i, m => translatePortalTemplate('Must be {{count}} characters or fewer', { count: m[1] })],
+  [/^array must contain at least (\d+) element\(s\)$/i, m => translatePortalTemplate('Add at least {{count}}', { count: m[1] })],
+  [/^array must contain at most (\d+) element\(s\)$/i, m => translatePortalTemplate('Add no more than {{count}}', { count: m[1] })],
+  [/^invalid enum value\b/i, () => translatePortalText('Choose one of the options in the list')],
+  [/^invalid email$/i, () => translatePortalText('Enter a valid email address')],
+  [/^invalid url$/i, () => translatePortalText('Enter a full web address, starting with https://')],
+  [/^invalid (date|datetime)$/i, () => translatePortalText('Enter a valid date')],
+];
+
+/** A validator message as plain, translated words; the server's own copy is kept. */
+function plainValidatorMessage(msg: string): string {
+  const text = msg.trim();
+  for (const [re, plain] of PLAIN_VALIDATOR) {
+    const m = text.match(re);
+    if (m) return plain(m);
+  }
+  return translatePortalText(msg);
+}
 
 /**
  * `maxLoaFt` → "Max LOA accepted"; `firstName` → "First name".
@@ -187,9 +223,11 @@ export function describeFieldErrors(details: unknown, limit = 3): string | undef
   // Both halves are translated separately: the whole "Label: message" line is
   // never a catalog key, so translating it later would leave it all in English.
   // Validator messages are fixed server copy, so the catalog covers them too.
-  const shown = pairs.slice(0, limit).map(([path, msg]) => `${translatePortalText(humanizeField(path))}: ${translatePortalText(msg)}`);
+  const shown = pairs.slice(0, limit).map(([path, msg]) => `${translatePortalText(humanizeField(path))}: ${plainValidatorMessage(msg)}`);
   const extra = pairs.length - shown.length;
-  return extra > 0 ? `${shown.join(' · ')} ${translatePortalText(`(+${extra} more)`)}` : shown.join(' · ');
+  return extra > 0
+    ? `${shown.join(' · ')} ${translatePortalTemplate('(and {{count}} more to fix)', { count: extra })}`
+    : shown.join(' · ');
 }
 
 /**
@@ -214,10 +252,17 @@ export function apiErrorFromResponse(status: number, body: any, opts?: { signIn?
   */
   const useServerMsg = !!serverMsg && kind !== 'server' && (kind !== 'auth' || (!!opts?.signIn && status === 401));
   const described = kind === 'validation' ? describeFieldErrors(body?.errors) : undefined;
+  /*
+    A 403 normally reads as a generic permission error. The exception is a
+    refusal the server marks as written for the user — today only an account
+    suspended by the BoatPro team (`errors.code: 'ACCOUNT_SUSPENDED'`), whose
+    holder needs to know why a payment is refused and who to contact.
+  */
+  const userFacing403 = status === 403 && !!serverMsg && body?.errors?.code === 'ACCOUNT_SUSPENDED';
   const message =
-    status === 403
-      ? "You don't have permission to do that."
-      : described ?? (useServerMsg ? serverMsg! : MESSAGES[kind]);
+    status === 403 && !userFacing403
+      ? "Your account isn't allowed to do this. Ask your account owner or BoatPro support if you need access."
+      : described ?? (useServerMsg || userFacing403 ? serverMsg! : MESSAGES[kind]);
   return new ApiError(message, kind, status, body?.errors);
 }
 
@@ -263,7 +308,7 @@ export function fieldErrors(err: unknown): Record<string, string> {
   if (flat && typeof flat === 'object') {
     for (const [k, v] of Object.entries(flat)) {
       const msg = Array.isArray(v) ? v[0] : v;
-      if (typeof msg === 'string') out[k] = translatePortalText(msg);
+      if (typeof msg === 'string') out[k] = plainValidatorMessage(msg);
     }
     return out;
   }
@@ -272,14 +317,14 @@ export function fieldErrors(err: unknown): Record<string, string> {
   if (Array.isArray(details)) {
     for (const issue of details) {
       const path = Array.isArray(issue?.path) ? issue.path.join('.') : issue?.field ?? issue?.param;
-      if (typeof path === 'string' && typeof issue?.message === 'string' && !out[path]) out[path] = translatePortalText(issue.message);
+      if (typeof path === 'string' && typeof issue?.message === 'string' && !out[path]) out[path] = plainValidatorMessage(issue.message);
     }
     return out;
   }
 
   if (typeof details === 'object') {
     for (const [k, v] of Object.entries(details as Record<string, unknown>)) {
-      if (typeof v === 'string') out[k] = translatePortalText(v);
+      if (typeof v === 'string') out[k] = plainValidatorMessage(v);
     }
   }
   return out;
