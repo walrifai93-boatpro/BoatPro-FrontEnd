@@ -262,8 +262,10 @@ try {
   const resourcesSource = await readFile(path.join(root, 'src', 'maint', 'pages', 'MaintResources.tsx'), 'utf8')
   assert.match(engageSource, /<span>\{translatePortalText\(cat\)\}<\/span>/, 'fixed specialty options are localized')
   assert.match(engageSource, /<span className="truncate">\{translatePortalText\(cat\)\}<\/span>/, 'fixed service category rows are localized')
-  assert.match(resourcesSource, /<span>\{translatePortalText\(r\)\}<\/span>/, 'default technician roles are localized in the role picker')
-  assert.match(resourcesSource, /text-deep-900">\{translatePortalText\(r\)\}<\/span>/, 'selected technician roles are localized')
+  // The technician form picks from the workshop's own roles (Roles & rates):
+  // their names are localized from the record, older free-text ones by text.
+  assert.match(resourcesSource, /<bdi dir="auto">\{localizedField\(def, 'name'\) \?\? def\.name\}<\/bdi>/, 'the workshop roles in the role picker are localized')
+  assert.match(resourcesSource, /<bdi dir="auto">\{translatePortalText\(name\)\}<\/bdi>/, 'older free-text technician roles are localized')
   assert.match(resourcesSource, /translatePortalText\(String\(localizedField\(r, 'role'\) \?\? r\.role\)\)/, 'known technician roles are localized while custom role names remain intact')
   assert.match(resourcesSource, /translatePortalText\('\/hr'\)/, 'hourly rate units are localized')
   const failures = []

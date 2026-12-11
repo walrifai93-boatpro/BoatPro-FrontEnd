@@ -241,7 +241,7 @@ export function ShopTradesEditor({ ed, compact = false, onCancel, onSaved, addOp
   if (ed.loading && !ed.payload) {
     return (
       <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
-        <Loader2 size={14} className="animate-spin" /> {translatePortalText('Loading trades…')}
+        <Loader2 size={14} className="animate-spin" /> {translatePortalText('Loading services…')}
       </div>
     )
   }
@@ -278,12 +278,12 @@ export function ShopTradesEditor({ ed, compact = false, onCancel, onSaved, addOp
     <div className="space-y-4 text-sm">
       {!compact && (
         <p className="text-xs leading-relaxed text-slate-500">
-          {translatePortalText('Switch on the trades your workshop does. Boaters search and filter workshops by these. Removing a trade hides it from boaters; past jobs keep their trade.')}
+          {translatePortalText('Switch on the services your workshop offers. Boaters search and filter workshops by these. Removing a service hides it from boaters; past jobs keep theirs.')}
         </p>
       )}
       {p.usingDefaults && (
         <p className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-sky-800 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-200">
-          {translatePortalText('You are on the standard list: it follows the trades BoatPro adds to every workshop until you save your own.')}
+          {translatePortalText('You are on the standard list: it follows the services BoatPro adds to every workshop until you save your own.')}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
@@ -299,7 +299,7 @@ export function ShopTradesEditor({ ed, compact = false, onCancel, onSaved, addOp
       </div>
 
       <div>
-        <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText('Trades on the BoatPro list')}</p>
+        <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText('Services on the BoatPro list')}</p>
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
           {main.map((t) => {
             const on = ed.draft.includes(t.key)
@@ -315,12 +315,12 @@ export function ShopTradesEditor({ ed, compact = false, onCancel, onSaved, addOp
       <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText('Your own trades')}</p>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText('Your own services')}</p>
             {!compact && <p className="text-[11px] text-slate-400">{translatePortalText('For work the list above does not cover. Only your workshop offers these.')}</p>}
           </div>
           {!adding && (
             <button type="button" className="btn-ghost !px-2.5 !py-1 !text-xs font-bold" onClick={() => setAdding(true)}>
-              <Plus size={12} /> {translatePortalText('Add your own trade')}
+              <Plus size={12} /> {translatePortalText('Add your own service')}
             </button>
           )}
         </div>
@@ -341,14 +341,14 @@ export function ShopTradesEditor({ ed, compact = false, onCancel, onSaved, addOp
             <div className="flex justify-end gap-2">
               <button type="button" className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={ed.busyKey === 'new'} onClick={() => setAdding(false)}>{translatePortalText('Cancel')}</button>
               <button type="button" className="btn-maint !px-3 !py-1.5 !text-xs" disabled={ed.busyKey === 'new'} onClick={() => void submitNew()}>
-                {ed.busyKey === 'new' ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} {translatePortalText('Add trade')}
+                {ed.busyKey === 'new' ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} {translatePortalText('Add service')}
               </button>
             </div>
           </div>
         )}
 
         {ownActive.length === 0 && !adding ? (
-          <p className="rounded-xl border border-dashed border-slate-200 p-3 text-center text-[11px] text-slate-400 dark:border-slate-700">{translatePortalText('No trades of your own yet.')}</p>
+          <p className="rounded-xl border border-dashed border-slate-200 p-3 text-center text-[11px] text-slate-400 dark:border-slate-700">{translatePortalText('No services of your own yet.')}</p>
         ) : (
           <div className="space-y-1.5">
             {ownActive.map((t) => editingKey === t.key ? (
@@ -389,7 +389,7 @@ export function ShopTradesEditor({ ed, compact = false, onCancel, onSaved, addOp
         )}
         <button type="button" onClick={() => void doSave()} disabled={ed.saving || !ed.dirty}
           className="btn-maint flex items-center gap-1.5 text-xs disabled:opacity-60">
-          <Save size={14} /> {ed.saving ? translatePortalText('Saving…') : translatePortalText('Save trades')}
+          <Save size={14} /> {ed.saving ? translatePortalText('Saving…') : translatePortalText('Save services')}
         </button>
       </div>
     </div>

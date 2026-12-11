@@ -1454,8 +1454,8 @@ function WorkOrderDetail({
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">{translatePortalText("Who worked on this")}</p>
                 <p className="text-[10px] text-slate-400">
                   {byRole
-                    ? translatePortalText("Each line bills at that person’s own rate for that trade.")
-                    : translatePortalText("Add a line per person and trade when a job took more than one.")}
+                    ? translatePortalText("Each line bills at the hourly rate of that person’s role.")
+                    : translatePortalText("Add a line per person and role when a job took more than one.")}
                 </p>
               </div>
               {!isDone && staffable.length > 0 && (
@@ -1536,7 +1536,7 @@ function WorkOrderDetail({
             ) : (
               <p className="rounded-xl border border-dashed border-slate-200 p-3 text-center text-[11px] text-slate-400">
                 {translatePortalText("Billing at")} {order.bookedRole ?? translatePortalText("the booked role")}
-                {order.hourlyRate !== undefined ? <> · <bdi dir="ltr">{formatPortalCurrency(order.hourlyRate, 'SAR')}</bdi> {translatePortalText("per hour")}</> : ''}{translatePortalText(". Add a line above to record more than one person or trade.")}
+                {order.hourlyRate !== undefined ? <> · <bdi dir="ltr">{formatPortalCurrency(order.hourlyRate, 'SAR')}</bdi> {translatePortalText("per hour")}</> : ''}{translatePortalText(". Add a line above to record more than one person or role.")}
               </p>
             )}
           </div>
@@ -1920,7 +1920,7 @@ function TechPickerModal({
         {/* Trade / Specialty Filter Pills */}
         {availableRoles.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 pb-1">
-            <span className="text-[11px] font-bold text-slate-400 me-1">{translatePortalText("Filter by trade:")}</span>
+            <span className="text-[11px] font-bold text-slate-400 me-1">{translatePortalText("Filter by service:")}</span>
             {availableRoles.map((role) => {
               const active = selectedRole === role
               return (

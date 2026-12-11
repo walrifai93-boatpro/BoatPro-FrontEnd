@@ -1,11 +1,28 @@
 # Apache/cPanel hosting (Netlify uses _redirects instead). Paths are relative
-# so this works at a domain root or in a subfolder such as public_html/Admin.
-# The portal uses HashRouter, so every route is served by this index.html.
+# so this works at a domain root or in a subfolder such as public_html/Console.
 <IfModule mod_rewrite.c>
   RewriteEngine On
-  RewriteCond %{REQUEST_FILENAME} !-f
-  RewriteCond %{REQUEST_FILENAME} !-d
-  RewriteRule ^ index.html [L]
+
+  # Real files and folders (index.html, assets/, privacy.html, ...) as they are.
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # A build file asked for from under a page address (admin/assets/x.js, from
+  # a page opened at /Console/admin/users): serve the real file. Answering
+  # with index.html instead makes the browser refuse it and the page stays blank.
+  RewriteRule ^.+/(assets/[^/]+)$ $1 [L]
+
+  # Any other missing file stays a 404 rather than getting the page.
+  RewriteRule \.[A-Za-z0-9]{1,5}$ - [R=404,L]
+
+  # The portal uses HashRouter: its pages live at /Console/#/admin/users.
+  # A page typed, bookmarked or linked as a path (/Console/admin/users)
+  # goes to the same page in that form; the query string comes along.
+  # The condition works out this folder's own address (/Console/ here, / at
+  # a domain root) so nothing needs editing when the portal moves.
+  RewriteCond %{REQUEST_URI}::$1 ^(.*?/)(.*)::\2$
+  RewriteRule ^(.+)$ %1#/$1 [R=302,NE,L]
 </IfModule>
 
 # Hashed build files never change; index.html must always be re-fetched.

@@ -3,7 +3,7 @@ import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type T
 import { useLocation } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Users, Package, Plus, Phone, ScanLine, Boxes, Wrench as WrenchIcon, Search, CheckCircle2, ShieldCheck, Copy, RotateCcw, Pencil, Trash2, Upload, X } from 'lucide-react'
-import { catByKey, catChipLabel, money, MAINT_PERMISSION_LABELS, ALL_MARINE_SPECIALTIES, DEFAULT_TECHNICIAN_ROLES, MAINT_CATEGORIES, MAINT_CATEGORY_KEYS } from '../maintData'
+import { catByKey, catChipLabel, money, MAINT_PERMISSION_LABELS, MAINT_CATEGORIES, MAINT_CATEGORY_KEYS } from '../maintData'
 import type { Technician, Part } from '../maintData'
 import { PageWrap } from './_shared'
 import { Section, Modal, Stars, Counter, download, toCSV, copyText } from '../../ui'
@@ -12,14 +12,14 @@ import {
   maintenancePortalApi, maintenanceShopApi, MAINTENANCE_WORKER_PERMISSIONS,
   type MaintenanceTechnician, type MaintenancePart, type MaintenanceWorkerPermission,
   type MaintenanceTool, type MaintenanceSupplier, type MaintenanceServiceCatalogItem,
-  type MaintenanceCategory, type MaintenanceMenuKind,
+  type MaintenanceCategory, type MaintenanceMenuKind, type MaintenanceRoleData,
 } from '../../api'
 import { MaintCategoryIcon, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
 import { useMaintTrades, useShopTradeOptions } from '../../shared/maintTrades'
 import { avatar } from '../../format'
 import { useAuth } from '../../auth'
 import { useLimitAwareAction, usePackageUsage, UsageMeter } from '../../shared/packageLimit'
-import { RolesPanel } from '../components/RolesPanel'
+import { RolesPanel, roleServices } from '../components/RolesPanel'
 import { formatPortalDate, formatPortalNumber, formatPortalPercent, isPortalArabic, localizedField, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
 
 const TOOL_KIND_LABEL: Record<MaintenanceTool['kind'], string> = { tool: 'Tool', equipment: 'Equipment' }
@@ -86,28 +86,16 @@ const toolDisplayName = (tool: MaintenanceTool) => String(localizedField(tool, '
 const supplierCategories = (supplier: MaintenanceSupplier) =>
   (localizedField<string[]>(supplier, 'partsCategories') as string[] | undefined) ?? supplier.partsCategories
 
-const DEFAULT_ROLES = DEFAULT_TECHNICIAN_ROLES
 const DEFAULT_RATE = '85'
 
-/** Role → the skill it implies. Keys must be MAINT_CATEGORIES keys: they are
- * submitted verbatim, and the API rejects anything outside its enum. */
-const ROLE_SKILL_MAP: Record<string, string> = {
-  'Inboard Engines': 'engine',
-  'Outboard Engines': 'engine',
-  'Marine Electronics & Radar': 'navigation',
-  'Hull & Gelcoat Refit': 'hull',
-  'Electrical & Lithium Systems': 'electrical',
-  'Rigging & Sail Maintenance': 'rigging',
-  'Hydraulics & Steering Systems': 'steering',
-  'Marine HVAC & Climate Control': 'hvac',
-  'Underwater Antifouling & Zincs': 'antifouling',
-  'Propeller & Drive Alignment': 'propeller',
-  'Plumbing, Heads & Watermakers': 'plumbing',
-  'Diagnostic Survey & Inspection': 'survey',
-  'Marine Mechanic': 'engine',
-  'Safety Inspector': 'survey',
-  'Lead Technician': 'engine',
-}
+/** Seniority, a separate choice from the roles a technician holds. */
+const TECH_LEVELS = [
+  { key: 'apprentice', label: 'Apprentice' },
+  { key: 'technician', label: 'Technician' },
+  { key: 'senior', label: 'Senior' },
+  { key: 'lead', label: 'Lead' },
+] as const
+type TechLevel = (typeof TECH_LEVELS)[number]['key']
 
 /** "Marine Mechanic 100/hr · Lead Technician 150/hr" — falls back to the legacy
  * flat rate for technicians created before per-role rates existed. */
@@ -188,10 +176,6 @@ function TechniciansPage() {
   useEffect(() => {
     loadTechs()
     maintenanceShopApi.mine().then(res => {
-      const cats = res.data?.shop?.serviceCategories
-      if (Array.isArray(cats) && cats.length) {
-        setAvailableRoles(prev => [...new Set([...cats, ...prev])])
-      }
       setShopCategories(shopCategoryKeys(res.data?.shop))
     }).catch(() => {})
   }, [])
@@ -356,32 +340,29 @@ function TechniciansPage() {
   const [newTechPhotoFile, setNewTechPhotoFile] = useState<File | null>(null)
   const [newTechPhotoPreview, setNewTechPhotoPreview] = useState<string | null>(null)
 
-  const [availableRoles, setAvailableRoles] = useState<string[]>(DEFAULT_ROLES)
-  // Rate per selected role — the same role can bill differently per technician.
-  const [roleRates, setRoleRates] = useState<Record<string, string>>({ 'Marine Mechanic': '85' })
-  const [showAddRoleInput, setShowAddRoleInput] = useState(false)
-  const [customRoleText, setCustomRoleText] = useState('')
-  const selectedRoles = Object.keys(roleRates)
-
-  const toggleRole = (r: string) => {
-    setRoleRates(prev => {
-      if (r in prev) { const next = { ...prev }; delete next[r]; return next }
-      return { ...prev, [r]: DEFAULT_RATE }
-    })
-    // No skills to keep in step any more — the trades follow from the roles,
-    // server-side, from each role's own definition.
+  /**
+   * The roles a technician can hold: only the ones defined under Roles & rates.
+   * Nothing is created here and no price is set here — a role's services and
+   * its hourly rate live on the role, so a technician only picks.
+   */
+  const [roleDefs, setRoleDefs] = useState<MaintenanceRoleData[]>([])
+  const loadRoleDefs = () => {
+    maintenancePortalApi.listRoles()
+      .then(res => setRoleDefs(res.data.roles.filter(r => r.active)))
+      .catch(() => undefined)
   }
-  const setRoleRate = (r: string, rate: string) => setRoleRates(prev => ({ ...prev, [r]: rate }))
+  useEffect(() => { loadRoleDefs() }, [])
+  const roleDefByName = useMemo(() => new Map(roleDefs.map(r => [r.name, r])), [roleDefs])
 
-  const handleAddNewRole = () => {
-    const trimmed = customRoleText.trim()
-    if (!trimmed) return
-    if (!availableRoles.includes(trimmed)) setAvailableRoles(prev => [...prev, trimmed])
-    setRoleRates(prev => (trimmed in prev ? prev : { ...prev, [trimmed]: DEFAULT_RATE }))
-    setCustomRoleText('')
-    setShowAddRoleInput(false)
-    maintToast(`Added role "${trimmed}"`)
-  }
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([])
+  // Rates a technician already carries for roles that are not defined (older
+  // free-text roles) — kept so saving does not change what they bill.
+  const [legacyRates, setLegacyRates] = useState<Record<string, number>>({})
+  const [techLevel, setTechLevel] = useState<TechLevel | ''>('')
+  const legacyRoles = selectedRoles.filter(r => !roleDefByName.has(r))
+
+  const toggleRole = (r: string) =>
+    setSelectedRoles(prev => (prev.includes(r) ? prev.filter(x => x !== r) : [...prev, r]))
 
   /**
    * What this technician is known for, in the workshop's own words.
@@ -406,15 +387,15 @@ function TechniciansPage() {
   }
   const removeTag = (tag: string) => setTagDraft(prev => prev.filter(t => t !== tag))
 
-  /** The trades the picked roles add up to — shown, not chosen. */
+  /** The services the picked roles add up to — shown, not chosen. */
   const derivedTrades = useMemo(() => {
     const keys = new Set<string>()
-    for (const role of selectedRoles) {
-      const mapped = ROLE_SKILL_MAP[role]
-      if (mapped) keys.add(mapped)
+    for (const name of selectedRoles) {
+      const def = roleDefByName.get(name)
+      if (def) for (const k of roleServices(def)) keys.add(k)
     }
     return [...keys]
-  }, [selectedRoles])
+  }, [selectedRoles, roleDefByName])
 
   const openAddTech = () => {
     setEditingTech(null)
@@ -424,8 +405,10 @@ function TechniciansPage() {
     setTagDraft([])
     setTagInput('')
     setTechCategories([])
-    const initialRole = availableRoles[0] || 'Inboard Engines'
-    setRoleRates({ [initialRole]: DEFAULT_RATE })
+    setSelectedRoles([])
+    setLegacyRates({})
+    setTechLevel('')
+    loadRoleDefs()
     setAddTechOpen(true)
   }
 
@@ -435,7 +418,7 @@ function TechniciansPage() {
       const timer = setTimeout(() => openAddTech(), 250)
       return () => clearTimeout(timer)
     }
-  }, [location.hash, availableRoles])
+  }, [location.hash])
 
   useEffect(() => {
     const handler = (e: any) => {
@@ -445,7 +428,7 @@ function TechniciansPage() {
     }
     window.addEventListener('boatpro-focus-field', handler)
     return () => window.removeEventListener('boatpro-focus-field', handler)
-  }, [availableRoles])
+  }, [])
 
   const openEditTech = (t: MaintenanceTechnician) => {
     setEditingTech(t)
@@ -462,22 +445,26 @@ function TechniciansPage() {
     setTagInput('')
     setTechCategories(t.serviceCategories ?? [])
     // Fall back to the legacy flat rate for technicians created before per-role rates.
-    const existing = t.roles?.length
-      ? Object.fromEntries(t.roles.map(r => [r.role, String(r.hourlyRate)]))
-      : Object.fromEntries((t.role ? t.role.split(' · ') : []).map(r => [r.trim(), String(t.hourlyRate ?? DEFAULT_RATE)]))
-    const initialRole = availableRoles[0] || 'Inboard Engines'
-    setRoleRates(Object.keys(existing).length ? existing : { [initialRole]: DEFAULT_RATE })
-    setAvailableRoles(prev => [...new Set([...prev, ...Object.keys(existing)])])
+    const held: { role: string; hourlyRate: number }[] = t.roles?.length
+      ? t.roles.map(r => ({ role: r.role, hourlyRate: r.hourlyRate }))
+      : (t.role ? t.role.split(' · ') : []).map(r => ({ role: r.trim(), hourlyRate: t.hourlyRate ?? Number(DEFAULT_RATE) }))
+    setSelectedRoles(held.map(r => r.role))
+    setLegacyRates(Object.fromEntries(held.map(r => [r.role, r.hourlyRate])))
+    setTechLevel(t.level ?? '')
+    loadRoleDefs()
     setAddTechOpen(true)
   }
 
   const submitAddTech = async () => {
     if (!techForm.name.trim()) { maintToast('Technician name is required', 'warn'); return }
     if (selectedRoles.length === 0) { maintToast('Pick at least one role', 'warn'); return }
-    const roles = selectedRoles.map(role => ({ role, hourlyRate: parseFloat(roleRates[role]) || 0 }))
+    // The server bills a defined role at its own rate; the figure sent here is
+    // only kept for an older role with no definition.
+    const roles = selectedRoles.map(role => ({ role, hourlyRate: roleDefByName.get(role)?.defaultHourlyRate ?? legacyRates[role] ?? 0 }))
     const payload = {
       name: techForm.name.trim(),
       roles,
+      level: techLevel || null,
       phone: techForm.phone.trim() || undefined,
       email: techForm.email.trim() || undefined,
       tags: tagDraft,
@@ -549,7 +536,7 @@ function TechniciansPage() {
           technician's skills are derived from the ones they hold. Reloading the
           roster on change keeps the skill chips below in step. */}
       <div className="mb-5">
-        <RolesPanel onChanged={loadTechs} />
+        <RolesPanel onChanged={() => { loadTechs(); loadRoleDefs() }} />
       </div>
 
       <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -955,111 +942,96 @@ function TechniciansPage() {
               onChange={e => setTechForm({ ...techForm, name: e.target.value })}
             />
           </div>
+          {/* Roles — picked from Roles & rates, never created or priced here.
+              The services a technician covers and what they bill both come
+              from the roles they hold. */}
           <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-bold uppercase text-slate-400">
-                {translatePortalText("Technician Roles (Select multiple) *")}
-              </label>
-              <button
-                type="button"
-                className="flex items-center gap-1 text-xs font-bold text-violet-600 hover:text-violet-700 bg-violet-50 hover:bg-violet-100 px-2 py-0.5 rounded-lg transition"
-                onClick={() => setShowAddRoleInput(!showAddRoleInput)}
-              >
-                <Plus size={13} /> {translatePortalText("Add new role")}
-              </button>
-            </div>
-
-            {showAddRoleInput && (
-              <motion.div
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mb-2.5 flex items-center gap-2 rounded-xl bg-violet-50/80 p-2 border border-violet-200"
-              >
-                <input
-                  type="text"
-                  className="input flex-1 py-1 text-xs bg-white"
-                  placeholder={translatePortalText("Enter role title (e.g. Hydraulics Specialist)...")}
-                  value={customRoleText}
-                  onChange={e => setCustomRoleText(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAddNewRole(); } }}
-                />
-                <button
-                  type="button"
-                  className="btn-maint py-1 px-3 text-xs"
-                  onClick={handleAddNewRole}
-                >
-                  {translatePortalText("Add")}
-                </button>
-                <button
-                  type="button"
-                  className="btn-ghost py-1 px-2 text-xs"
-                  onClick={() => setShowAddRoleInput(false)}
-                >
-                  {translatePortalText("Cancel")}
-                </button>
-              </motion.div>
+            <label className="mb-1.5 block text-xs font-bold uppercase text-slate-400">
+              {translatePortalText("Roles *")}
+            </label>
+            {roleDefs.length === 0 && legacyRoles.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-700">
+                {translatePortalText("You have no roles yet. Add them under Roles & rates on this page first — for example Marine Mechanic, with the services it covers and its hourly rate.")}
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {roleDefs.map(def => {
+                  const active = selectedRoles.includes(def.name)
+                  const services = roleServices(def).map(k => catByKey(k))
+                  return (
+                    <button
+                      key={def.id}
+                      type="button"
+                      onClick={() => toggleRole(def.name)}
+                      className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2 text-start transition ${
+                        active ? 'border-violet-400 bg-violet-50 ring-2 ring-violet-400/30' : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-extrabold ${
+                        active ? 'border-violet-600 bg-violet-600 text-white' : 'border-slate-300 bg-white text-transparent'
+                      }`}>✓</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-bold text-deep-900"><bdi dir="auto">{localizedField(def, 'name') ?? def.name}</bdi></span>
+                        <span className="block truncate text-[10px] font-semibold text-slate-400">
+                          {services.map(c => `${c.icon} ${translatePortalText(c.name)}`).join(' · ')}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-display text-[13px] font-extrabold text-deep-900">
+                        {money(def.defaultHourlyRate)}<span className="text-[10px] font-semibold text-slate-400">{translatePortalText("/hr")}</span>
+                      </span>
+                    </button>
+                  )
+                })}
+                {legacyRoles.map(name => (
+                  <div key={name} className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-bold text-amber-800"><bdi dir="auto">{translatePortalText(name)}</bdi></span>
+                      <span className="block text-[10px] font-semibold text-amber-700">
+                        {translatePortalText("Old role, not on your Roles & rates list — it covers no service. Remove it and pick one of your roles.")}
+                      </span>
+                    </span>
+                    <button type="button" className="btn-ghost !py-1 !px-2 !text-[11px]" onClick={() => toggleRole(name)}>
+                      {translatePortalText("Remove")}
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
+            <p className="mt-1 text-[11px] text-slate-400">
+              {translatePortalText("Rates are set on each role under Roles & rates, so everyone with the same role bills the same.")}
+            </p>
+          </div>
 
-            <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-slate-50/50 p-2.5">
-              {availableRoles.map(r => {
-                const active = selectedRoles.includes(r)
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase text-slate-400">{translatePortalText("Seniority (optional)")}</label>
+            <div className="flex flex-wrap gap-1.5">
+              {TECH_LEVELS.map(l => {
+                const on = techLevel === l.key
                 return (
                   <button
-                    key={r}
+                    key={l.key}
                     type="button"
-                    onClick={() => toggleRole(r)}
-                    className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                      active
-                        ? 'bg-violet-600 text-white shadow-sm ring-2 ring-violet-400/40'
-                        : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300 hover:bg-slate-100'
+                    onClick={() => setTechLevel(on ? '' : l.key)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                      on ? 'bg-violet-600 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <span>{translatePortalText(r)}</span>
-                    {active && <span className="text-[10px] font-extrabold opacity-90">✓</span>}
+                    {translatePortalText(l.label)}
                   </button>
                 )
               })}
             </div>
           </div>
 
-          {/* One rate per role — labour on a job is billed at the rate of the
-              role the technician is booked at, so each needs its own figure. */}
+          {/* Services — shown, not chosen: they follow from the roles above. */}
           <div>
-            <label className="mb-1 block text-xs font-bold uppercase text-slate-400">{translatePortalText("Hourly rate per role (SAR)")}</label>
-            {selectedRoles.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-slate-200 p-3 text-xs text-slate-400">
-                {translatePortalText("Pick at least one role above to set its rate.")}
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {selectedRoles.map(r => (
-                  <div key={r} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2">
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-bold text-deep-900">{translatePortalText(r)}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={5}
-                      className="input !w-28 !py-1.5"
-                      placeholder={DEFAULT_RATE}
-                      value={roleRates[r] ?? ''}
-                      onChange={e => setRoleRate(r, e.target.value)}
-                    />
-                    <span className="text-[11px] font-semibold text-slate-400">{translatePortalText("/hr")}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Trades — shown, not chosen: they follow from the roles above. */}
-          <div>
-            <label className="mb-1 block text-xs font-bold uppercase text-slate-400">{translatePortalText("Trades covered")}</label>
+            <label className="mb-1 block text-xs font-bold uppercase text-slate-400">{translatePortalText("Services covered")}</label>
             {derivedTrades.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-slate-50/50 p-2.5">
                 {derivedTrades.map(key => {
                   const cat = catByKey(key)
                   return (
-                    <span key={key} className="flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-slate-600 border border-slate-200">
+                    <span key={key} className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-600">
                       <span>{cat.icon}</span>
                       <span>{translatePortalText(cat.name)}</span>
                     </span>
@@ -1068,12 +1040,9 @@ function TechniciansPage() {
               </div>
             ) : (
               <p className="rounded-xl border border-dashed border-slate-200 p-3 text-[11px] text-slate-400">
-                {translatePortalText("These follow from the roles you pick above — each trade you define carries its own category.")}
+                {translatePortalText("These follow from the roles you pick above.")}
               </p>
             )}
-            <p className="mt-1 text-[11px] text-slate-400">
-              {translatePortalText("Set on the trade itself, not here, so a technician's trades and their roles can never disagree.")}
-            </p>
           </div>
 
           {shopCategories.length > 1 && (

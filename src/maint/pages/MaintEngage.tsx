@@ -1091,10 +1091,10 @@ function WorkshopPage() {
         {/* Specializations & Categories Section */}
         <div id="section-categories" className="transition-all duration-500 rounded-2xl">
           <Section
-            title={translatePortalText("Service Specializations & Categories")}
+            title={translatePortalText("Services you offer")}
             sub={tradesEd.payload
-              ? translatePortalTemplate('{{count}} trades on your list', { count: formatPortalNumber(tradesEd.saved.length) })
-              : translatePortalText('The trades boaters find you by')}
+              ? translatePortalTemplate('{{count}} services on your list', { count: formatPortalNumber(tradesEd.saved.length) })
+              : translatePortalText('The services boaters find you by')}
             actions={
               <button id="categories" className="btn-maint !py-1.5 !px-3 text-xs" onClick={() => setCategoriesOpen(true)}>
                 <Edit3 size={12} /> {translatePortalText("Manage")}
@@ -1105,9 +1105,9 @@ function WorkshopPage() {
               <ListRowSkeleton count={2} />
             ) : tradesEd.saved.length === 0 ? (
               <div className="rounded-xl border border-dashed border-amber-300/80 bg-amber-50/50 dark:bg-amber-950/20 p-4 text-center">
-                <p className="text-xs font-bold text-amber-900 dark:text-amber-200">{translatePortalText(tradesEd.error ? 'Could not load your trades' : 'No trades on your list yet')}</p>
+                <p className="text-xs font-bold text-amber-900 dark:text-amber-200">{translatePortalText(tradesEd.error ? 'Could not load your services' : 'No services on your list yet')}</p>
                 <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 mt-0.5">
-                  {translatePortalText("Switch on the trades you do (engines, electronics, hull…) so boaters searching for them find your workshop.")}
+                  {translatePortalText("Switch on the services you offer (engines, electronics, hull…) so boaters searching for them find your workshop.")}
                 </p>
                 <button onClick={() => setCategoriesOpen(true)} className="btn-maint mt-2 !py-1 !px-3 text-xs">
                   {translatePortalText("+ Select Categories")}
@@ -1127,7 +1127,7 @@ function WorkshopPage() {
                 </div>
                 {tradesEd.saved.some(t => !tradesEd.payload?.staffed.includes(t.key)) && (
                   <p className="flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                    <AlertCircle size={11} /> {translatePortalText('Trades marked like this have no technician yet. Boaters can still request them — assign a technician when you accept the job.')}
+                    <AlertCircle size={11} /> {translatePortalText('Services marked like this have no technician yet. Boaters can still book them — give a technician a role that covers them under Technicians → Roles & rates.')}
                   </p>
                 )}
               </div>
@@ -1183,7 +1183,7 @@ function WorkshopPage() {
                       ? <>{translatePortalText("from")} <bdi dir="ltr">{formatPortalCurrency(fromRate, 'SAR')}</bdi></>
                       : shop?.hourlyRateSar ? <bdi dir="ltr">{formatPortalCurrency(shop.hourlyRateSar, 'SAR')}</bdi> : translatePortalText("Not Set")}
                   </p>
-                  <p className="text-[10px] text-slate-400">{translatePortalText("per hour, by trade — set on each technician")}</p>
+                  <p className="text-[10px] text-slate-400">{translatePortalText("per hour, by role — set under Technicians → Roles & rates")}</p>
                 </div>
                 <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
                   <p className="text-[10px] uppercase font-bold text-slate-400">{translatePortalText("Mobile Emergency Callout")}</p>
@@ -1434,7 +1434,7 @@ function WorkshopPage() {
       </Modal>
 
       {/* Specializations & Categories Modal */}
-      <Modal open={categoriesOpen} onClose={() => { tradesEd.reset(); setCategoriesOpen(false) }} title={translatePortalText("🔧 Service Specializations & Categories")} wide>
+      <Modal open={categoriesOpen} onClose={() => { tradesEd.reset(); setCategoriesOpen(false) }} title={translatePortalText("🔧 Services you offer")} wide>
         <div className="space-y-4 text-sm max-h-[75vh] overflow-y-auto pe-1">
           <ShopTradesEditor
             ed={tradesEd}
@@ -1446,7 +1446,7 @@ function WorkshopPage() {
           {selectedCats.length > 0 && (
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-900/40">
               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Older specialisations")}</p>
-              <p className="mb-1.5 text-[11px] text-slate-400">{translatePortalText("Saved before trades existed. Boaters no longer search by these — switch on the matching trades above.")}</p>
+              <p className="mb-1.5 text-[11px] text-slate-400">{translatePortalText("Saved before services existed. Boaters no longer search by these — switch on the matching services above.")}</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {selectedCats.map(cat => (
                   <div key={cat} className="flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-500 dark:bg-slate-900 dark:text-slate-400">
@@ -2032,7 +2032,7 @@ function SettingsPage() {
         {/* Service Categories & Specializations */}
         <div id="categories" className="transition-all duration-500 rounded-2xl">
           <Section
-            title={translatePortalText("Service Specializations & Categories")}
+            title={translatePortalText("Services you offer")}
             sub={translatePortalText("Active service lines & capabilities for boater discovery")}
             actions={
               <button onClick={() => setAddCatOpen(true)} className="btn-ghost !py-1 !px-2.5 text-xs font-bold">

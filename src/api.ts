@@ -3249,6 +3249,8 @@ export interface TechnicianRole { role: string; roleAr?: string; hourlyRate: num
 export interface MaintenanceTechnician {
   id: string; _id?: string; name: string; phone?: string; email?: string; avatar?: string; role: string; roleAr?: string; skills: string[]; tags?: string[]; tagsAr?: string[]; certifications: string[]; certificationsAr?: string[];
   status: 'on_duty' | 'off_duty' | 'on_leave'; mobile: boolean;
+  /** Seniority — separate from the roles held. */
+  level?: 'apprentice' | 'technician' | 'senior' | 'lead' | null;
   /** Maintenance categories this person works in. Empty = every category the shop offers. */
   serviceCategories?: string[];
   /** Source of truth for rates. `role` is the " · "-joined display string derived from this. */
@@ -3283,8 +3285,10 @@ export interface MaintenanceRoleData {
   id: string
   name: string
   nameAr?: string
-  /** One of MAINT_CATEGORIES — the shelf the trade sits on. */
+  /** The role's first service (kept for older readers) — always `categories[0]`. */
   category: string
+  /** Every service this role covers; a holder staffs each of them. */
+  categories?: string[]
   /** The workshop's own search terms; a boater finds the trade by these. */
   keywords: string[]
   keywordsAr?: string[]
@@ -3646,7 +3650,7 @@ export const maintenancePortalApi = {
    */
   listRoles: (params?: { includeInactive?: boolean }) =>
     get<Ok<{ roles: MaintenanceRoleData[] }>>('/maintenance-portal/roles', params),
-  createRole: (body: { name: string; category: string; keywords?: string[]; defaultHourlyRate: number }) =>
+  createRole: (body: { name: string; category?: string; categories: string[]; keywords?: string[]; defaultHourlyRate: number }) =>
     post<Ok<{ role: MaintenanceRoleData }>>('/maintenance-portal/roles', body),
   updateRole: (id: string, body: Record<string, unknown>) =>
     patch<Ok<{ role: MaintenanceRoleData }>>(`/maintenance-portal/roles/${id}`, body),
