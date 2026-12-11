@@ -4,6 +4,7 @@ import { Headset, RefreshCw } from 'lucide-react'
 import { supportApi, type ApiSupportAgent, type ApiSupportApproval, type ApiSupportScope,
   type SupportDesk, type ApiSubscriber, idOf } from '../../api'
 import { toast, Spinner } from '../../ui'
+import { SearchSuggest } from '../../shared/SearchSuggest'
 import { confirmAndRun } from '../../async'
 import { translatePortalText, translatePortalTemplate, isPortalArabic, formatPortalNumber } from '../../i18n/runtime'
 import { formatMoney } from '../../live'
@@ -299,8 +300,16 @@ export default function AdminSupportAgents() {
           </div>}
           {(desk !== 'admin' || !allRequesters) && <div className="mt-3">
             <label className="block text-sm">Choose businesses ({selectedBusinesses.length} selected)
-              <input className="input mt-1 w-full" placeholder="Search business name" value={businessSearch}
-                onChange={e => setBusinessSearch(e.target.value)} /></label>
+              {/* Picking a suggested business ticks it, like its checkbox below. */}
+              <SearchSuggest className="mt-1" inputClassName="input w-full" placeholder="Search business name" value={businessSearch}
+                onChange={setBusinessSearch} tone="emerald"
+                suggestions={businesses.filter(b => desk === 'admin' || b.desk === desk).map(b => ({
+                  id: b.id,
+                  label: b.name,
+                  sub: translatePortalText(DESK_LABELS[b.desk]),
+                  icon: selectedBusinesses.includes(b.id) ? '✅' : '🏢',
+                  onPick: () => { setSelectedBusinesses(ids => (ids.includes(b.id) ? ids : [...ids, b.id])); setBusinessSearch('') },
+                }))} /></label>
             <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border border-slate-200 p-2">
               {businesses.filter(b => (desk === 'admin' || b.desk === desk) &&
                 b.name.toLowerCase().includes(businessSearch.toLowerCase())).map(b =>

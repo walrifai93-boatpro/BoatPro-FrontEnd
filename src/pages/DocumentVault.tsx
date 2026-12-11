@@ -32,6 +32,7 @@ import {
 import { AiDocumentVerificationModal } from '../components/AiDocumentVerificationModal';
 import { formatPortalDate, formatPortalNumber, translatePortalText } from '../i18n/runtime'
 import { toast } from '../ui'
+import { SearchSuggest, suggestFields } from '../shared/SearchSuggest'
 
 /** The API's own limits for `/ai-documents` (`docUpload`): images or PDF, 15 MB. */
 const VAULT_FILE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
@@ -285,16 +286,21 @@ export const DocumentVault: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="relative flex-1 sm:w-64">
-              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={translatePortalText("Search documents or fields...")}
-              className="w-full ps-9 pe-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-deep-900 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
-            />
-          </div>
+          <SearchSuggest
+            className="flex-1 sm:w-64"
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="Search documents or fields..."
+            // File names, document types and the values read off them.
+            suggestions={(term: string) => suggestFields(allDocs, [
+              { kind: 'Document', icon: '📄', get: d => d.fileName, sub: d => (d.docType ? formatDocType(d.docType) : undefined) },
+              { kind: 'Type', icon: '🏷️', get: d => (d.docType ? formatDocType(d.docType) : undefined) },
+              ...[0, 1, 2, 3, 4, 5].map(i => ({ kind: 'Field', icon: '🔎', get: (d: AIDocument) => d.fields?.[i]?.value, sub: (d: AIDocument) => d.fileName })),
+            ], term)}
+            inputClassName="w-full ps-9 pe-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-deep-900 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
+          >
+            <Search className="pointer-events-none w-4 h-4 text-slate-500 dark:text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+          </SearchSuggest>
 
           <select
             value={statusFilter}

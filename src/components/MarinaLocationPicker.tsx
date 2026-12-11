@@ -5,6 +5,7 @@ import 'leaflet/dist/leaflet.css'
 import { Search, MapPin, Loader2, Crosshair } from 'lucide-react'
 import { mapsApi, type GeoResult } from '../api'
 import { formatPortalNumber, translatePortalText, translatePortalTemplate } from '../i18n/runtime'
+import { SearchSuggest } from '../shared/SearchSuggest'
 
 
 // ── Live marina location picker ───────────────────────────────────────────
@@ -67,8 +68,8 @@ export default function MarinaLocationPicker({
       .finally(() => setResolving(false))
   }
 
-  const runSearch = () => {
-    const q = query.trim()
+  const runSearch = (text?: string) => {
+    const q = (text ?? query).trim()
     if (q.length < 2) return
     setSearching(true)
     setMissed(null)
@@ -87,15 +88,29 @@ export default function MarinaLocationPicker({
     <div className="relative">
       {/* search */}
       <div className="mb-3 flex gap-2">
-        <div className="relative flex-1">
+        {/* Places appear as you type (from 3 letters, once typing pauses —
+            the geocoder is an outside service, so not every keystroke); Enter
+            or Search still runs the full lookup. */}
+        <SearchSuggest
+          className="flex-1"
+          inputClassName="input ps-9"
+          value={query}
+          onChange={(v) => { setQuery(v); setMissed(null); setResults([]) }}
+          onSearch={(text) => runSearch(text)}
+          minChars={3}
+          debounceMs={400}
+          fetchSuggestions={async (term) => {
+            const r = await mapsApi.geocode(term)
+            return r.data.results.slice(0, 8).map((g, i) => ({
+              id: `${g.latitude},${g.longitude},${i}`,
+              label: g.label,
+              icon: <MapPin size={13} className="text-ocean-500" />,
+              onPick: () => pick(g),
+            }))
+          }}
+          placeholder="Search a place, harbor or address…"
+        >
           <Search size={15} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            value={query}
-            onChange={(e) => { setQuery(e.target.value); setMissed(null) }}
-            onKeyDown={(e) => e.key === 'Enter' && runSearch()}
-            placeholder={translatePortalText("Search a place, harbor or address…")}
-            className="input ps-9"
-          />
           {missed && results.length === 0 && (
             <p className="mt-1.5 text-[11px] font-semibold text-amber-700">
               {translatePortalTemplate('No places found for “{{query}}”. Try one word (e.g. Obhur), or click the map to drop the pin.', { query: String(missed) })}
@@ -112,8 +127,8 @@ export default function MarinaLocationPicker({
               ))}
             </div>
           )}
-        </div>
-        <button type="button" onClick={runSearch} className="btn-primary !px-4" disabled={searching}>
+        </SearchSuggest>
+        <button type="button" onClick={() => runSearch()} className="btn-primary !px-4" disabled={searching}>
           {searching ? <Loader2 size={15} className="animate-spin" /> : translatePortalText('Search')}
         </button>
       </div>

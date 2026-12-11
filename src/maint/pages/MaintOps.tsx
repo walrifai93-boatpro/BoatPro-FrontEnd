@@ -9,11 +9,19 @@ import { useMaintTrades, useShopTradeKeys } from '../../shared/maintTrades'
 import { PageWrap } from './_shared'
 import { Section, Modal, Counter, printDoc } from '../../ui'
 import { ProposeRescheduleModal, AwaitingRescheduleReply } from '../components/ProposeRescheduleModal'
+import {
+  NextStep, OverflowMenu, PriceSummary, EstimateBuilderModal, RecordApprovalModal, DeclineRequestModal, RequestDrawer,
+  WorkOrderFromRequestModal, PhasePicker, PhaseBadge, OwnerApprovalPanel, defaultPhaseFor, phaseReady, inspectionAgreedOn, repairAgreedOn,
+  usesEstimates, approvedTotalOf, inspectionFeeOf, pendingEstimateOf,
+  type NextStepHandlers, type OverflowItem,
+} from '../components/MaintEstimates'
 import { maintToast, MaintHeader, MBadge, HealthRing, JobProgress, MaintViewToggle } from '../maintUi'
 import { useMaintLive } from '../maintLive'
-import { maintenancePortalApi, maintenanceShopApi, type MaintenanceCustomer, type MaintenanceInspection, type MaintenanceProviderRequest, type MaintenanceTechnician, type MaintenanceWorkOrder } from '../../api'
+import { maintenancePortalApi, maintenanceShopApi, type MaintenanceCustomer, type MaintenanceEstimate, type MaintenanceEstimateKind, type MaintenanceInspection, type MaintenanceProviderRequest, type MaintenanceTechnician, type MaintenanceWorkOrder, type MaintenanceWorkOrderPhase } from '../../api'
 import { useAuth } from '../../auth'
 import { useLimitAwareAction } from '../../shared/packageLimit'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { SearchSuggest, matchesSearch, suggestFields } from '../../shared/SearchSuggest'
 import { MaintCategoryBadge, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
 
 /**
@@ -75,7 +83,8 @@ const toRequestView = (request: MaintenanceProviderRequest): MaintRequest => {
     date: formatPortalDate(when ?? requestedAt, when ? { weekday: 'short', month: 'short', day: 'numeric' } : undefined),
     time: when && request.preferredSlot ? request.preferredSlot : formatPortalTime(when ?? requestedAt),
     priority: displayStatus(request.priority) as MaintRequest['priority'],
-    status: (request.status === 'declined' ? 'Cancelled' : displayStatus(request.status)) as MaintRequest['status'],
+    // Declined (by the workshop, or a request closed after a declined price) reads as such, not as Cancelled.
+    status: (request.status === 'declined' ? 'Declined' : displayStatus(request.status)) as MaintRequest['status'],
     emergency: request.priority === 'critical',
     // The owner's attached photos were reported as zero on every request.
     photos: request.photos?.length ?? 0,
@@ -137,11 +146,25 @@ const toWorkOrderView = (order: MaintenanceWorkOrder): WorkOrder => {
     assignments: order.assignments ?? [],
     paymentStatus: isPaid ? 'paid' : 'unpaid',
     invoice: (order as any).invoice,
-    agreedQuote: (order as any).request?.customerQuoteResponse === 'accepted' && (order as any).request?.quotedAmount > 0
-      ? Number((order as any).request.quotedAmount)
-      : undefined,
+    // The cap the server bills at (services/maintenanceEstimate.service.ts `billableFor`):
+    // the sum of accepted estimates, or — on a request priced before estimates
+    // existed — its single accepted quote.
+    agreedQuote: usesEstimates(linkedRequest(order))
+      ? (approvedTotalOf(linkedRequest(order)) > 0 ? approvedTotalOf(linkedRequest(order)) : undefined)
+      : (order as any).request?.customerQuoteResponse === 'accepted' && (order as any).request?.quotedAmount > 0
+        ? Number((order as any).request.quotedAmount)
+        : undefined,
     invoiceTotal: typeof (order as any).invoice?.total === 'number' ? (order as any).invoice.total : undefined,
+    phase: order.phase ?? 'repair',
+    // An inspection visit is billed exactly its agreed fee (0 when booked free).
+    inspectionFee: order.phase === 'inspection' && usesEstimates(linkedRequest(order)) ? inspectionFeeOf(linkedRequest(order)) : undefined,
+    requestRecord: linkedRequest(order),
   }
+}
+/** The request a work order came from, when the list populated it (it does). */
+const linkedRequest = (order: MaintenanceWorkOrder): MaintenanceProviderRequest | undefined => {
+  const req = (order as any).request
+  return req && typeof req === 'object' && (req.id || req._id) ? { ...req, id: String(req.id ?? req._id) } : undefined
 }
 
 /**
@@ -265,9 +288,19 @@ function RequestsPage() {
   const [editing, setEditing] = useState<MaintRequest | null>(null)
   /** Request id whose "propose a new time" modal is open. */
   const [proposeFor, setProposeFor] = useState<string | null>(null)
-  const [quoteFor, setQuoteFor] = useState<string | null>(null)
+  /** The estimate builder: which request, and the kind to start on (if the step implies one). */
+  const [estimateFor, setEstimateFor] = useState<{ id: string; kind?: MaintenanceEstimateKind } | null>(null)
+  const [declineFor, setDeclineFor] = useState<string | null>(null)
+  const [approvalFor, setApprovalFor] = useState<{ id: string; estimate: MaintenanceEstimate } | null>(null)
+  const [workOrderFor, setWorkOrderFor] = useState<{ id: string; phase: MaintenanceWorkOrderPhase } | null>(null)
+  /** Request open in the detail drawer. */
+  const [detailFor, setDetailFor] = useState<string | null>(null)
   const [view, setView] = useState<'card' | 'table'>('table')
   const shopCategories = useShopCategories()
+  const navigate = useNavigate()
+  const { maintAccess } = useAuth()
+  // The server lets only the workshop owner (or an admin) record an owner's yes in person.
+  const canApproveInPerson = maintAccess ? maintAccess.isOwner : true
 
   const loadRequests = async () => {
     try {
@@ -289,9 +322,27 @@ function RequestsPage() {
   // the list was whatever was fetched when the page mounted.
   useMaintLive(() => void loadRequests(), ['maint:request:new', 'maint:request:updated', 'maint:workorder:updated'])
 
+  // The header search opens this page as `?q=<request ref, customer or text>`.
+  const [urlParams, setUrlParams] = useSearchParams()
+  const urlQ = urlParams.get('q')
+  useEffect(() => {
+    if (urlQ === null) return
+    setQ(urlQ)
+    setTab('All')
+    setUrlParams(prev => { const p = new URLSearchParams(prev); p.delete('q'); return p }, { replace: true })
+  }, [urlQ])
+
+  // Folded like every other search (case, accents, Arabic letter variants),
+  // and the REQ- reference the list shows is searchable too.
   const list = requests.filter(r => (tab === 'All' || r.status === tab) &&
-    (q === '' || `${r.boat} ${r.customer} ${r.title} ${r.id}`.toLowerCase().includes(q.toLowerCase())))
+    (q.trim() === '' || matchesSearch(`${r.boat} ${r.customer} ${r.title} ${r.ref ?? ''} ${r.id}`, q)))
     .sort((a, b) => (b.emergency ? 1 : 0) - (a.emergency ? 1 : 0))
+  const suggestRequests = (term: string) => suggestFields(requests, [
+    { kind: 'Boat', icon: '🚤', get: r => r.boat, sub: r => r.customer },
+    { kind: 'Customer', icon: '👤', get: r => r.customer, sub: r => r.boat, thumb: r => r.avatar || undefined },
+    { kind: 'Request', icon: '📋', get: r => r.ref, sub: r => r.title },
+    { kind: 'Issue', icon: '🔧', get: r => r.title, sub: r => r.boat },
+  ], term)
 
   const setStatus = async (id: string, status: 'approved' | 'declined', msg: string, tone: 'success' | 'info' | 'warn' = 'success') => {
     try {
@@ -336,44 +387,77 @@ function RequestsPage() {
   // the add-on rather than a warning toast the operator cannot act on.
   const createWO = useLimitAwareAction(maintenancePortalApi.createWorkOrder)
 
-  const createWorkOrder = async (r: MaintRequest) => {
+  /**
+   * Creates the work order from the phase modal. The server decides whether
+   * the phase is allowed (no repair without an approved repair price), and
+   * its 400 says why — shown as-is.
+   */
+  const createWorkOrder = async (body: Record<string, unknown>): Promise<boolean> => {
     try {
-      const created = await createWO.run({ requestId: r.id })
-      if (!created) return
+      const created = await createWO.run(body)
+      if (!created) return false
       await loadRequests()
-      maintToast('Work order created')
+      maintToast(body.phase === 'inspection' ? 'Inspection visit booked' : 'Work order created')
+      return true
     } catch (error) {
       maintToast(error instanceof Error ? error.message : 'Could not create work order', 'warn')
+      return false
     }
   }
 
-  const actions = (r: MaintRequest) => (
-    <>
-      {r.status === 'Pending' ? (<>
-        <button onClick={() => void setStatus(r.id, 'approved', translatePortalTemplate('{{ref}} accepted', { ref: r.ref }))} className="grid h-8 w-8 place-items-center rounded-lg bg-emerald-50 text-emerald-600 transition hover:bg-emerald-100" title={translatePortalText("Accept")}><Check size={15} /></button>
-        <button onClick={() => void setStatus(r.id, 'declined', translatePortalTemplate('{{ref}} declined', { ref: r.ref }), 'warn')} className="grid h-8 w-8 place-items-center rounded-lg bg-rose-50 text-rose-600 transition hover:bg-rose-100" title={translatePortalText("Reject")}><X size={15} /></button>
-      </>) : (<>
-        <button onClick={() => openEdit(r)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 transition hover:bg-slate-200" title={translatePortalText("Edit")}><Pencil size={14} /></button>
-        {/* Ask the owner to move it, rather than rewriting `preferredDate`
-            through Edit above — which moves a time they agreed to without
-            asking. Only offered past Pending: a request still being accepted
-            has no agreed time to move. */}
-        {!['Cancelled', 'Completed'].includes(r.status) && <button
-          onClick={() => setProposeFor(r.id)}
-          className="grid h-8 w-8 place-items-center rounded-lg bg-amber-50 text-amber-600 transition hover:bg-amber-100"
-          title={translatePortalText("Propose a new time")}
-        ><CalendarClock size={14} /></button>}
-      </>)}
-      {/* The price the customer says yes to. Open while they can still answer
-          it — before the job is scheduled — and closed once they decline. */}
-      {['Pending', 'Approved'].includes(r.status) && r.quoteResponse !== 'declined' && (
-        <button onClick={() => setQuoteFor(r.id)} className="grid h-8 w-8 place-items-center rounded-lg bg-violet-50 text-violet-600 transition hover:bg-violet-100" title={translatePortalText(r.est != null ? 'Revise quote' : 'Send quote')}><Receipt size={14} /></button>
-      )}
-      <button onClick={() => void duplicate(r)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 transition hover:bg-slate-200" title={translatePortalText("Duplicate")}><Copy size={14} /></button>
-      {/* A closed request cannot be given a work order — the server refuses it. */}
-      {!['Cancelled', 'Completed'].includes(r.status) && !requestRecords.find(request => request.id === r.id)?.workOrder && <button onClick={() => void createWorkOrder(r)} className="btn-maint !py-1.5 !px-2.5 !text-[11px]">{translatePortalText("Work order")} <ArrowRight size={12} className="rtl:rotate-180" /></button>}
-    </>
-  )
+  const withdrawEstimate = async (r: MaintenanceProviderRequest, e: MaintenanceEstimate) => {
+    try {
+      await maintenancePortalApi.withdrawEstimate(r.id, e.id)
+      await loadRequests()
+      maintToast('Estimate withdrawn', 'info')
+    } catch (error) {
+      maintToast(error instanceof Error ? error.message : 'Could not withdraw the estimate', 'warn')
+    }
+  }
+
+  /** What each "next step" button does — shared by the table, the cards and the drawer. */
+  const stepHandlers: NextStepHandlers = {
+    onAccept: r => void setStatus(r.id, 'approved', translatePortalTemplate('{{ref}} accepted', { ref: `REQ-${r.id.slice(-4).toUpperCase()}` })),
+    onDecline: r => setDeclineFor(r.id),
+    onEstimate: (r, kind) => setEstimateFor({ id: r.id, kind }),
+    onWithdraw: (r, e) => void withdrawEstimate(r, e),
+    onRecordApproval: (r, e) => setApprovalFor({ id: r.id, estimate: e }),
+    onCreateWorkOrder: (r, phase) => setWorkOrderFor({ id: r.id, phase }),
+    onOpenWorkOrder: r => {
+      const id = r.workOrder?.id || r.workOrder?._id
+      navigate(id ? `/maint/workorders?open=${id}` : '/maint/workorders')
+    },
+  }
+
+  /** Edit / propose a new time / duplicate — kept, but behind ⋯ so the next step leads. */
+  const secondaryActions = (r: MaintRequest): OverflowItem[] => [
+    { key: 'details', text: translatePortalText('View details & estimates'), icon: <ClipboardList size={13} />, onClick: () => setDetailFor(r.id) },
+    { key: 'edit', text: translatePortalText('Edit'), icon: <Pencil size={13} />, onClick: () => openEdit(r), hidden: r.status === 'Pending' },
+    // Ask the owner to move it, rather than rewriting `preferredDate` through
+    // Edit — which moves a time they agreed to without asking. Not on Pending:
+    // a request still being accepted has no agreed time to move.
+    { key: 'propose', text: translatePortalText('Propose a new time'), icon: <CalendarClock size={13} />, onClick: () => setProposeFor(r.id), hidden: ['Pending', 'Cancelled', 'Declined', 'Completed'].includes(r.status) },
+    { key: 'duplicate', text: translatePortalText('Duplicate'), icon: <Copy size={13} />, onClick: () => void duplicate(r) },
+    // An accepted request the shop will not go ahead with (most often after the
+    // owner declined the price) is closed with a reason the owner sees. Not
+    // once a work order exists — that job is cancelled from the work order.
+    {
+      key: 'close', text: translatePortalText('Close request'), icon: <X size={13} />, danger: true, onClick: () => setDeclineFor(r.id),
+      hidden: r.status !== 'Approved' || !!requestRecords.find(x => x.id === r.id)?.workOrder,
+    },
+  ]
+
+  const actions = (r: MaintRequest) => {
+    const record = requestRecords.find(x => x.id === r.id)
+    return (
+      <div className="flex items-start justify-end gap-2">
+        <div className="min-w-0 flex-1">
+          {record && <NextStep record={record} canApproveInPerson={canApproveInPerson} handlers={stepHandlers} />}
+        </div>
+        <OverflowMenu items={secondaryActions(r)} />
+      </div>
+    )
+  }
 
   /**
    * The modal, mounted once rather than per row.
@@ -416,10 +500,10 @@ function RequestsPage() {
             </button>
           ))}
         </div>
-        <div className="relative ms-auto">
+        <SearchSuggest className="ms-auto" value={q} onChange={setQ} suggestions={suggestRequests} tone="violet"
+          placeholder="Search boat, customer, order…" inputClassName="input ps-9 md:w-72">
           <span className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400">🔍</span>
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder={translatePortalText("Search boat, customer, order…")} className="input ps-9 md:w-72" />
-        </div>
+        </SearchSuggest>
       </div>
 
       {view === 'card' ? (
@@ -448,7 +532,7 @@ function RequestsPage() {
                     <span title={r.booked ? `${translatePortalText('Requested')} ${r.requested}` : undefined}>📅 {r.booked ? `${translatePortalText('Booked for')} ` : ''}{r.date} · {r.time}</span><span>📍 {r.location}</span>
                     <span>📷 {r.photos}</span><span>{translatePortalText("via")} {r.source}</span>
                   </div>
-                  <QuoteLine r={r} />
+                  <PriceSummary record={requestRecords.find(x => x.id === r.id)} />
                   {/* The shop's own outstanding ask. Without this, proposing is
                       write-only: there is no way to tell you already asked, and
                       no way to take it back. */}
@@ -457,9 +541,12 @@ function RequestsPage() {
                     requestId={r.id}
                     onDone={() => void loadRequests()}
                   />
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                    <MBadge dot={['Pending', 'In progress'].includes(r.status)}>{r.status}</MBadge>
-                    <div className="flex gap-1.5">{actions(r)}</div>
+                  <div className="mt-3 border-t border-slate-100 pt-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <MBadge dot={['Pending', 'In progress'].includes(r.status)}>{r.status}</MBadge>
+                      <button onClick={() => setDetailFor(r.id)} className="text-[11px] font-bold text-violet-700 hover:underline">{translatePortalText('View details & estimates')}</button>
+                    </div>
+                    {actions(r)}
                   </div>
                 </div>
               </motion.div>
@@ -469,15 +556,15 @@ function RequestsPage() {
       ) : (
         <div className="card overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
-            <div className="min-w-[1000px]">
-              <div className="grid grid-cols-[240px_200px_110px_130px_160px_160px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                <span>{translatePortalText("Boat / customer")}</span><span>{translatePortalText("Title / category")}</span><span>{translatePortalText("Priority")}</span><span>{translatePortalText("Status")}</span><span>{translatePortalText("Date / location")}</span><span className="text-right">{translatePortalText("Actions")}</span>
+            <div className="min-w-[1180px]">
+              <div className="grid grid-cols-[220px_190px_90px_150px_150px_minmax(280px,1fr)] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <span>{translatePortalText("Boat / customer")}</span><span>{translatePortalText("Title / category")}</span><span>{translatePortalText("Priority")}</span><span>{translatePortalText("Status")}</span><span>{translatePortalText("Date / location")}</span><span>{translatePortalText("Next step")}</span>
               </div>
               {list.map((r, i) => {
                 const c = catByKey(r.cat)
                 return (
                   <motion.div key={r.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
-                    className={`grid grid-cols-[240px_200px_110px_130px_160px_160px] items-center gap-4 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70 ${r.emergency ? 'border-s-4 border-s-rose-500' : ''}`}>
+                    className={`grid grid-cols-[220px_190px_90px_150px_150px_minmax(280px,1fr)] items-center gap-4 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70 ${r.emergency ? 'border-s-4 border-s-rose-500' : ''}`}>
                     <div className="flex items-center gap-3 min-w-0">
                       <img src={r.avatar} className="h-9 w-9 shrink-0 rounded-full object-cover ring-2 ring-white shadow-soft" />
                       <div className="min-w-0">
@@ -485,14 +572,14 @@ function RequestsPage() {
                         <p className="truncate text-[11px] text-slate-400">{r.customer} · {r.ref ?? r.id}</p>
                       </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-1.5 truncate text-[13px] font-bold text-deep-900"><span style={{ color: c.color }}>{c.icon}</span> {r.title}</p>
+                    <button type="button" onClick={() => setDetailFor(r.id)} className="min-w-0 text-start" title={translatePortalText('View details & estimates')}>
+                      <p className="flex items-center gap-1.5 truncate text-[13px] font-bold text-deep-900 hover:text-violet-700"><span style={{ color: c.color }}>{c.icon}</span> {r.title}</p>
                       <p className="truncate text-[11px] text-slate-400">{translatePortalText(c.name)}</p>
-                    </div>
+                    </button>
                     <div className="whitespace-nowrap"><MBadge>{r.priority}</MBadge></div>
-                    <div className="whitespace-nowrap"><MBadge dot={['Pending', 'In progress'].includes(r.status)}>{r.status}</MBadge><QuoteLine r={r} compact /></div>
+                    <div className="whitespace-nowrap"><MBadge dot={['Pending', 'In progress'].includes(r.status)}>{r.status}</MBadge><PriceSummary record={requestRecords.find(x => x.id === r.id)} compact /></div>
                     <div className="truncate text-[11px] text-slate-500" title={r.booked ? `${translatePortalText('Requested')} ${r.requested}` : undefined}>📅 {r.booked ? `${translatePortalText('Booked for')} ` : ''}{r.date} · {r.time}<br />📍 {r.location}</div>
-                    <div className="flex justify-end gap-1.5 whitespace-nowrap">{actions(r)}</div>
+                    <div className="min-w-0">{actions(r)}</div>
                   </motion.div>
                 )
               })}
@@ -503,41 +590,58 @@ function RequestsPage() {
       )}
 
       <RequestFormModal open={formOpen} onClose={() => { setFormOpen(false); setEditing(null) }} onSave={saveRequest} editing={editing} customers={customers} shopCategories={shopCategories} />
+      {/* Before the action modals, so they open on top of it and it redraws underneath. */}
+      {(() => {
+        const record = detailFor ? requestRecords.find(x => x.id === detailFor) ?? null : null
+        const view = record ? requests.find(x => x.id === record.id) : undefined
+        return (
+          <RequestDrawer
+            record={record}
+            onClose={() => setDetailFor(null)}
+            picks={record ? <div className="mt-2"><MenuPicks record={record} /></div> : null}
+            canApproveInPerson={canApproveInPerson}
+            handlers={stepHandlers}
+            // Edit / propose / duplicate open their own forms: close the drawer first.
+            secondary={view ? secondaryActions(view).filter(i => i.key !== 'details').map(i => ({ ...i, onClick: () => { setDetailFor(null); i.onClick() } })) : undefined}
+          />
+        )
+      })()}
       {proposeModal}
-      <QuoteModal
-        record={quoteFor ? requestRecords.find(x => x.id === quoteFor) ?? null : null}
-        onClose={() => setQuoteFor(null)}
+      {/* The estimate builder replaces the single-figure quote modal. */}
+      <EstimateBuilderModal
+        record={estimateFor ? requestRecords.find(x => x.id === estimateFor.id) ?? null : null}
+        kind={estimateFor?.kind}
+        onClose={() => setEstimateFor(null)}
         onSent={() => void loadRequests()}
+      />
+      <DeclineRequestModal
+        record={declineFor ? requestRecords.find(x => x.id === declineFor) ?? null : null}
+        onClose={() => setDeclineFor(null)}
+        onDone={() => void loadRequests()}
+      />
+      <RecordApprovalModal
+        record={approvalFor ? requestRecords.find(x => x.id === approvalFor.id) ?? null : null}
+        estimate={approvalFor?.estimate ?? null}
+        onClose={() => setApprovalFor(null)}
+        onDone={() => void loadRequests()}
+      />
+      <WorkOrderFromRequestModal
+        record={workOrderFor ? requestRecords.find(x => x.id === workOrderFor.id) ?? null : null}
+        initialPhase={workOrderFor?.phase}
+        onClose={() => setWorkOrderFor(null)}
+        onCreate={createWorkOrder}
       />
       {createWO.modal}
     </PageWrap>
   )
 }
 
-/** Where the quote stands, in a line: the figure and whether the customer has answered it. */
-function QuoteLine({ r, compact }: { r: MaintRequest; compact?: boolean }) {
-  if (r.est == null) return null
-  const [label, tone] =
-    r.quoteResponse === 'accepted' ? ['Quote accepted', 'text-emerald-600']
-      : r.quoteResponse === 'declined' ? ['Quote declined', 'text-rose-600']
-        : ['Awaiting customer', 'text-amber-600']
-  return (
-    <p className={`${compact ? 'mt-1 text-[10px]' : 'mt-2 text-[11px]'} flex items-center gap-1.5 font-bold`}>
-      <Receipt size={compact ? 11 : 12} className="text-violet-500" />
-      <span className="text-deep-900">{money(r.est)}</span>
-      <span className={tone}>· {translatePortalText(label)}</span>
-    </p>
-  )
-}
-
-/**
- * The workshop's price for a request, sent to the customer to accept or decline
- * in the app. Sending one on a pending request accepts the request with it.
- * Revising an accepted quote asks the customer to approve the new figure.
- */
-/** The listed prices of what the boater picked: the starting point for a quote. */
-const menuPicksTotal = (r: MaintenanceProviderRequest) =>
-  (r.servicePackage?.priceFrom ?? 0) + (r.serviceAddOns ?? []).reduce((s, a) => s + (a.priceFrom ?? 0), 0)
+/*
+  Where the price stands is <PriceSummary> and pricing is <EstimateBuilderModal>
+  (components/MaintEstimates.tsx): the single-figure quote line and modal that
+  lived here were replaced by itemised estimates on 2026-12-11. Requests priced
+  before then still show their one quote through the same components.
+*/
 
 /**
  * The category booked and what was picked from the shop's menu for it, at the
@@ -564,66 +668,6 @@ function MenuPicks({ record }: { record?: MaintenanceProviderRequest | null }) {
         </p>
       ))}
     </div>
-  )
-}
-
-function QuoteModal({ record, onClose, onSent }: { record: MaintenanceProviderRequest | null; onClose: () => void; onSent: () => void }) {
-  const [amount, setAmount] = useState('')
-  const [notes, setNotes] = useState('')
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    if (!record) return
-    // A first quote starts from the listed prices of what the boater picked.
-    const listed = menuPicksTotal(record)
-    setAmount(record.quotedAmount != null ? String(record.quotedAmount) : listed > 0 ? String(listed) : '')
-    setNotes(record.quoteNotes ?? (record.servicePackage
-      ? [record.servicePackage.name, ...(record.serviceAddOns ?? []).map(a => a.name)].join(', ')
-      : ''))
-  }, [record?.id])
-  if (!record) return null
-  const revising = record.quotedAmount != null
-  const wasAccepted = record.customerQuoteResponse === 'accepted'
-
-  const send = async () => {
-    const value = Number(amount)
-    if (!Number.isFinite(value) || value <= 0) { maintToast('Enter the quote amount', 'warn'); return }
-    setBusy(true)
-    try {
-      await maintenancePortalApi.updateRequest(record.id, {
-        quotedAmount: Math.round(value * 100) / 100,
-        quoteNotes: notes.trim() || undefined,
-        // The customer can only answer a quote on an accepted request.
-        ...(record.status === 'pending' ? { status: 'approved' } : {}),
-      })
-      maintToast(revising ? 'Revised quote sent — the customer is asked to approve it again' : 'Quote sent — the customer accepts or declines it in the app')
-      onSent()
-      onClose()
-    } catch (error) {
-      maintToast(error instanceof Error ? error.message : 'Could not send the quote', 'warn')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Modal open onClose={onClose} title={translatePortalText(revising ? 'Revise quote' : 'Send quote')}>
-      <p className="mb-2 text-sm text-slate-500">{record.boatName} — {String(localizedField(record, 'title') ?? record.title)}</p>
-      <div className="mb-4"><MenuPicks record={record} /></div>
-      <label className="label">{translatePortalText('Quote amount (SAR, before VAT)')}</label>
-      <input className="input" type="number" min={0} step="0.01" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" autoFocus />
-      <label className="label mt-4">{translatePortalText("What's included")}</label>
-      <textarea className="input" rows={3} maxLength={2000} value={notes} onChange={e => setNotes(e.target.value)} placeholder={translatePortalText('e.g. Labour 6 h, impeller and thermostat, sea trial')} />
-      {wasAccepted && (
-        <p className="mt-3 rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-700">
-          {translatePortalText('The customer already accepted the current quote. Changing it asks them to approve the new figure before work continues.')}
-        </p>
-      )}
-      <p className="mt-3 text-xs text-slate-400">{translatePortalText('VAT is added on the final invoice. The customer accepts or declines the quote in the BoatPro app.')}</p>
-      <div className="mt-6 flex justify-end gap-2">
-        <button onClick={onClose} className="btn-ghost">{translatePortalText('Cancel')}</button>
-        <button onClick={() => void send()} disabled={busy} className="btn-maint">{translatePortalText(revising ? 'Send revised quote' : 'Send quote')}</button>
-      </div>
-    </Modal>
   )
 }
 
@@ -674,7 +718,24 @@ function RequestFormModal({ open, onClose, onSave, editing, customers: known, sh
         <div><label className="label">{translatePortalText("Customer")}</label><select className="input" value={f.customerId} onChange={e => set('customerId')(e.target.value)} disabled={!!editing}><option value="">{translatePortalText("Select a BoatPro customer")}</option>{editing && <option value="">{editing.customer}</option>}{customers.map(customer => <option key={customer.id} value={customer.id}>{customer.name} · {customer.email}</option>)}</select>
           {!editing && (
             <div className="mt-2 flex gap-2">
-              <input className="input" value={lookup} onChange={e => setLookup(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void findCustomer() } }} placeholder={translatePortalText('New customer? Exact email or phone')} />
+              {/* Your own customers match as you type; anyone else needs their
+                  exact email or phone (Enter / Find) — the server will not
+                  list strangers by a fragment of their name. */}
+              <SearchSuggest className="min-w-0 flex-1" inputClassName="input" value={lookup} onChange={setLookup} tone="violet"
+                recentKey={false}
+                onSearch={() => void findCustomer()}
+                fetchSuggestions={async term => {
+                  const res = await maintenancePortalApi.customers({ search: term })
+                  return res.data.customers.slice(0, 8).map(c => ({
+                    id: c.id, label: c.name, sub: [c.email, c.phone].filter(Boolean).join(' · '), icon: '👤',
+                    onPick: () => {
+                      setFound(prev => (prev.some(p => p.id === c.id) ? prev : [...prev, c]))
+                      setF(s => ({ ...s, customerId: c.id }))
+                      setLookup('')
+                    },
+                  }))
+                }}
+                placeholder="New customer? Exact email or phone" />
               <button type="button" onClick={() => void findCustomer()} className="btn-ghost whitespace-nowrap">{translatePortalText('Find')}</button>
             </div>
           )}
@@ -743,21 +804,41 @@ function WorkOrdersPage() {
     : selected
   const reassignOrder = orders.find(w => w.id === reassignFor)
   const assignOrder = orders.find(w => w.id === assignFor)
+  /** Open requests with no work order yet — what "New work order" can start from. */
+  const [openRequests, setOpenRequests] = useState<MaintenanceProviderRequest[]>([])
+  /** Estimate builder from inside a job: extra work, or the repair after an inspection visit. */
+  const [estimateFor, setEstimateFor] = useState<{ record: MaintenanceProviderRequest; kind: MaintenanceEstimateKind } | null>(null)
+  const [approvalFor, setApprovalFor] = useState<{ record: MaintenanceProviderRequest; estimate: MaintenanceEstimate } | null>(null)
 
   const loadOrders = async () => {
     // Fetched independently: a self-service technician without the
     // 'technicians' page can still load their own work orders even though
     // the technician-picker list isn't available to them.
-    const [ordersResult, techniciansResult] = await Promise.allSettled([
+    const [ordersResult, techniciansResult, requestsResult] = await Promise.allSettled([
       maintenancePortalApi.workOrders({ limit: 100 }),
       maintenancePortalApi.technicians(),
+      hasFullBoard ? maintenancePortalApi.requests({ limit: 100 }) : Promise.reject(new Error('not on the full board')),
     ])
     if (ordersResult.status === 'fulfilled') setOrders(ordersResult.value.data.items.map(toWorkOrderView))
     else maintToast(ordersResult.reason instanceof Error ? ordersResult.reason.message : 'Could not load work orders', 'warn')
     if (techniciansResult.status === 'fulfilled') setTechnicians(techniciansResult.value.data.technicians)
+    if (requestsResult.status === 'fulfilled') {
+      setOpenRequests(requestsResult.value.data.items.filter(r => !r.workOrder && !['pending', 'declined', 'cancelled', 'completed'].includes(r.status)))
+    }
   }
 
   useEffect(() => { void loadOrders() }, [])
+  // An owner's answer in the app resumes a paused job: redraw when it lands.
+  useMaintLive(() => void loadOrders(), ['maint:request:updated', 'maint:workorder:updated'])
+
+  // A work order picked in the header search arrives as `?open=<id>`.
+  const [woParams, setWoParams] = useSearchParams()
+  const openId = woParams.get('open')
+  useEffect(() => {
+    if (!openId || !orders.length) return
+    if (orders.some(w => w.id === openId)) setSel(openId)
+    setWoParams(prev => { const p = new URLSearchParams(prev); p.delete('open'); return p }, { replace: true })
+  }, [openId, orders])
 
   const togglePause = async (w: WorkOrder) => {
     try {
@@ -875,7 +956,7 @@ function WorkOrdersPage() {
         <div className="card overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
             <div className="min-w-[1070px]">
-              <div className="grid grid-cols-[240px_170px_180px_120px_110px_120px_130px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="grid grid-cols-[240px_170px_180px_170px_110px_120px_130px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 <span>{translatePortalText("Work order")}</span>
                 <span>{translatePortalText("Technician")}</span>
                 <span>{translatePortalText("Schedule / Time")}</span>
@@ -888,12 +969,12 @@ function WorkOrdersPage() {
                 const c = catByKey(w.cat)
                 return (
                   <motion.div key={w.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
-                    className="grid grid-cols-[240px_170px_180px_120px_110px_120px_130px] items-center gap-4 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70">
+                    className="grid grid-cols-[240px_170px_180px_170px_110px_120px_130px] items-center gap-4 border-b border-slate-50 px-5 py-3.5 transition hover:bg-sand/70">
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-base" style={{ background: `${c.color}1a` }}>{c.icon}</span>
                       <div className="min-w-0">
                         <p className="truncate text-[13px] font-extrabold text-deep-900">{w.code ?? w.id} · {w.boat}</p>
-                        <p className="truncate text-[11px] text-slate-400">{w.title}</p>
+                        <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-400">{w.requestRecord && <PhaseBadge phase={w.phase} className="shrink-0" />}<span className="truncate">{w.title}</span></p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 min-w-0">
@@ -923,7 +1004,8 @@ function WorkOrdersPage() {
                         </span>
                       )}
                     </div>
-                    <div className="whitespace-nowrap"><MBadge dot={['In progress', 'En route', 'Diagnosis'].includes(w.status)}>{w.paused && !['Cancelled', 'Completed', 'Delivered'].includes(w.status) ? translatePortalText("Paused") : w.status}</MBadge></div>
+                    {/* The badge stays on one line; the "waiting for owner" note wraps under it inside the column. */}
+                    <div className="min-w-0"><span className="whitespace-nowrap"><MBadge dot={['In progress', 'En route', 'Diagnosis'].includes(w.status)}>{w.paused && !['Cancelled', 'Completed', 'Delivered'].includes(w.status) ? translatePortalText("Paused") : w.status}</MBadge></span><OwnerWaitLine w={w} /></div>
                     <div className="whitespace-nowrap"><MBadge>{w.priority}</MBadge></div>
                     <div className="flex items-center gap-2 min-w-0"><JobProgress pct={w.progress} /><span className="text-[10px] font-bold text-slate-400 shrink-0">{formatPortalPercent(w.progress)}</span></div>
                     <div className="flex justify-end gap-1.5 whitespace-nowrap">{rowActions(w)}</div>
@@ -944,10 +1026,11 @@ function WorkOrdersPage() {
                   <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-lg" style={{ background: `${c.color}1a` }}>{c.icon}</span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-display text-[14px] font-extrabold text-deep-900">{w.code ?? w.id} · {w.boat}</p>
-                    <p className="truncate text-xs text-slate-400">{w.title}</p>
+                    <p className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">{w.requestRecord && <PhaseBadge phase={w.phase} className="shrink-0" />}<span className="truncate">{w.title}</span></p>
                   </div>
                   <MBadge>{w.priority}</MBadge>
                 </div>
+                <OwnerWaitLine w={w} />
                 {/* Schedule & Time Banner in Cards view */}
                 <div className="mt-2.5 flex items-center justify-between rounded-xl bg-violet-50/50 px-2.5 py-1.5 border border-violet-100/60 text-xs">
                   <div className="flex items-center gap-1.5 font-bold text-deep-900">
@@ -988,9 +1071,35 @@ function WorkOrdersPage() {
             onUpdateProgress={(data) => void updateProgress(order, data)}
             technicians={technicians}
             onUpdateParts={hasFullBoard ? (parts) => void updateParts(order, parts) : undefined}
+            approval={order.requestRecord ? (
+              <OwnerApprovalPanel
+                record={order.requestRecord}
+                phase={order.phase}
+                statusKey={order.statusKey}
+                isDone={['completed', 'delivered', 'cancelled'].includes(order.statusKey ?? '')}
+                canSend={hasFullBoard}
+                canApproveInPerson={hasFullBoard}
+                onEstimate={kind => setEstimateFor({ record: order.requestRecord!, kind })}
+                onChanged={() => void loadOrders()}
+                onRecordApproval={estimate => setApprovalFor({ record: order.requestRecord!, estimate })}
+              />
+            ) : undefined}
           />
         )}
       </Modal>
+      {/* After the detail modal, so they open on top of it. */}
+      <EstimateBuilderModal
+        record={estimateFor?.record ?? null}
+        kind={estimateFor?.kind}
+        onClose={() => setEstimateFor(null)}
+        onSent={() => void loadOrders()}
+      />
+      <RecordApprovalModal
+        record={approvalFor?.record ?? null}
+        estimate={approvalFor?.estimate ?? null}
+        onClose={() => setApprovalFor(null)}
+        onDone={() => void loadOrders()}
+      />
 
       {/* Reassign: change who's on an already-assigned job, status unchanged. */}
       <TechPickerModal open={!!reassignFor} onClose={() => setReassignFor(null)} onPick={reassign} currentTech={reassignOrder?.tech} title={`${translatePortalText("Reassign")} ${reassignOrder?.code ?? reassignFor ?? ''}`} technicians={technicians} serviceCategory={reassignOrder?.serviceCategory} />
@@ -998,9 +1107,20 @@ function WorkOrdersPage() {
       {/* Assign: picking a technician here also moves the job into "Assigned". */}
       <TechPickerModal open={!!assignFor} onClose={() => setAssignFor(null)} onPick={assignAndAdvance} title={`${translatePortalText("Assign a technician")} — ${assignOrder?.code ?? assignFor ?? ''}`} technicians={technicians} serviceCategory={assignOrder?.serviceCategory} />
 
-      <WorkOrderFormModal open={newOpen} onClose={() => setNewOpen(false)} onSave={addOrder} technicians={technicians} />
+      <WorkOrderFormModal open={newOpen} onClose={() => setNewOpen(false)} onSave={addOrder} technicians={technicians} requests={openRequests} />
       {createWO.modal}
     </PageWrap>
+  )
+}
+
+/** Under a job's status: it is paused for the owner's answer to a price. */
+function OwnerWaitLine({ w }: { w: WorkOrder }) {
+  const pending = pendingEstimateOf(w.requestRecord)
+  if (w.statusKey !== 'awaiting_approval' || !pending) return null
+  return (
+    <p className="mt-1 whitespace-normal break-words text-[10px] font-bold leading-snug text-amber-700">
+      {translatePortalTemplate('Paused — waiting for owner · {{amount}}', { amount: money(pending.subtotal) })}
+    </p>
   )
 }
 
@@ -1029,9 +1149,11 @@ function getStepStage(statusKey?: string, status?: string): number {
 }
 
 function WorkOrderDetail({
-  order, onReassign, onAssign, onPrint, onAdvance, onUpdateProgress, onUpdateParts, technicians,
+  order, onReassign, onAssign, onPrint, onAdvance, onUpdateProgress, onUpdateParts, technicians, approval,
 }: {
   order: WorkOrder
+  /** The owner-approval panel, for jobs that came from a request. */
+  approval?: React.ReactNode
   onReassign?: () => void
   /** Opens a technician picker that assigns + advances to "Assigned" together. */
   onAssign?: () => void
@@ -1052,7 +1174,17 @@ function WorkOrderDetail({
   const currentStepIdx = getStepStage(order.statusKey, order.status)
   const isDelivered = order.status === 'Delivered' || order.statusKey === 'delivered'
   const isDone = ['Completed', 'Delivered', 'Cancelled'].includes(order.status) || ['completed', 'delivered', 'cancelled'].includes(order.statusKey ?? '')
-  const nextOptions = (NEXT_STATUSES[order.statusKey ?? ''] ?? []).filter(s => s !== 'cancelled')
+  /*
+    On a job behind a request, "Awaiting approval" is entered by sending the
+    owner an estimate and left by their answer (or by withdrawing it) — moving
+    it by hand would start work at a price nobody approved. Walk-in jobs keep
+    the manual steps.
+  */
+  const waitingOnOwner = order.statusKey === 'awaiting_approval' && !!pendingEstimateOf(order.requestRecord)
+  const nextOptions = (NEXT_STATUSES[order.statusKey ?? ''] ?? [])
+    .filter(s => s !== 'cancelled')
+    .filter(s => !(order.requestRecord && s === 'awaiting_approval'))
+    .filter(s => !(waitingOnOwner && s === 'in_progress'))
   const canCancel = !isDone && (NEXT_STATUSES[order.statusKey ?? ''] ?? []).includes('cancelled')
   const hasNextSteps = nextOptions.length > 0 || canCancel
 
@@ -1103,8 +1235,13 @@ function WorkOrderDetail({
     : order.labor
   // What the customer is charged before VAT: the work logged, capped at the quote they accepted.
   const logged = previewLabour + partsDraft
-  const billable = order.agreedQuote != null ? Math.min(logged, order.agreedQuote) : logged
-  const overQuote = order.agreedQuote != null ? Math.round(Math.max(0, logged - order.agreedQuote) * 100) / 100 : 0
+  // An inspection visit is billed exactly its agreed fee (0 when booked free),
+  // whatever was logged — mirrors `billableFor` on the server.
+  const inspectionBilled = order.phase === 'inspection' && order.inspectionFee != null
+  const billable = inspectionBilled ? order.inspectionFee! : order.agreedQuote != null ? Math.min(logged, order.agreedQuote) : logged
+  const overQuote = inspectionBilled ? 0 : order.agreedQuote != null ? Math.round(Math.max(0, logged - order.agreedQuote) * 100) / 100 : 0
+  /** Requests priced with estimates ask for more through "Request approval for extra work", not a revised quote. */
+  const estimateFlow = usesEstimates(order.requestRecord)
   // Once the invoice exists its total (with VAT) is what the customer is asked for.
   const amountDue = order.invoiceTotal ?? billable
 
@@ -1133,6 +1270,7 @@ function WorkOrderDetail({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="font-display text-lg font-extrabold text-deep-900">{order.title}</h2>
+              {order.requestRecord && <PhaseBadge phase={order.phase} />}
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 font-medium mt-1">
               <span className="font-semibold text-slate-600">{order.customer}</span>
@@ -1453,12 +1591,26 @@ function WorkOrderDetail({
           <p className="text-[10px] font-extrabold uppercase tracking-wider text-violet-600">{translatePortalText("Total Invoice Amount")}</p>
           <p className="mt-1 font-display text-2xl font-extrabold text-violet-700">{money(billable)}</p>
           <p className="mt-0.5 text-[10px] font-bold text-violet-500">
-            {order.agreedQuote != null
-              ? `${translatePortalText('Accepted quote')} ${money(order.agreedQuote)} · ${translatePortalText('before VAT')}`
+            {inspectionBilled
+              ? `${translatePortalText('Inspection fee')} · ${translatePortalText('before VAT')}`
+              : order.agreedQuote != null
+              ? `${estimateFlow ? translatePortalText('Approved by owner') : translatePortalText('Accepted quote')} ${money(order.agreedQuote)} · ${translatePortalText('before VAT')}`
               : `${translatePortalText('Labor + Parts')} · ${translatePortalText('before VAT')}`}
           </p>
         </div>
       </div>
+
+      {/* What completing the job bills — said before it is completed. */}
+      {inspectionBilled && !isDone && (
+        <div className="flex items-start gap-2 rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs font-semibold text-teal-800">
+          <Stethoscope size={14} className="mt-0.5 shrink-0" />
+          <span>
+            {order.inspectionFee! > 0
+              ? translatePortalTemplate('Completing this inspection visit bills the agreed inspection fee of {{fee}}, whatever hours are logged. To do the repair, send a repair estimate — once the owner approves it this job becomes the repair.', { fee: money(order.inspectionFee!) })
+              : translatePortalText('This is a free inspection: completing it bills nothing. To do the repair, send a repair estimate — once the owner approves it this job becomes the repair.')}
+          </span>
+        </div>
+      )}
 
       {/* The customer agreed to a price. Logged work over it is not billed —
           the server caps the invoice — so say so before the job is closed.
@@ -1468,12 +1620,27 @@ function WorkOrderDetail({
         <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
           <span>⚠️</span>
           <span>
-            {translatePortalTemplate('Logged work comes to {{logged}}, {{over}} over the quote the customer accepted. The invoice is capped at {{quote}} — send a revised quote before the job is scheduled to charge more.', {
-              logged: money(previewLabour + partsDraft),
-              over: money(overQuote),
-              quote: money(order.agreedQuote!),
-            })}
+            {estimateFlow
+              ? translatePortalTemplate('Logged work comes to {{logged}}, {{over}} over what the owner approved. The invoice is capped at {{quote}} — request approval for extra work to charge more.', {
+                logged: money(previewLabour + partsDraft),
+                over: money(overQuote),
+                quote: money(order.agreedQuote!),
+              })
+              : translatePortalTemplate('Logged work comes to {{logged}}, {{over}} over the quote the customer accepted. The invoice is capped at {{quote}} — send a revised quote before the job is scheduled to charge more.', {
+                logged: money(previewLabour + partsDraft),
+                over: money(overQuote),
+                quote: money(order.agreedQuote!),
+              })}
           </span>
+        </div>
+      )}
+
+      {approval}
+
+      {waitingOnOwner && !isDone && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+          <Pause size={14} className="mt-0.5 shrink-0" />
+          <span>{translatePortalText('Paused — waiting for the owner to answer the estimate. The job resumes where it was when they answer, or when you withdraw the estimate.')}</span>
         </div>
       )}
 
@@ -1718,16 +1885,28 @@ function TechPickerModal({
           </p>
         )}
         {/* Search bar */}
-        <div className="relative">
-          <Search size={16} className="absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={translatePortalText("Search mechanics by name, role, skill category, email...")}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 ps-10 pe-9 text-xs font-semibold text-deep-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-200"
-            autoFocus
-          />
+        {/* Suggestions are the technicians themselves: picking one assigns
+            them, as clicking their card below does. */}
+        <SearchSuggest
+          value={search}
+          onChange={setSearch}
+          tone="violet"
+          recentKey={false}
+          searchRow={false}
+          // `filtered` already applies this search (name, roles, skills, email, phone).
+          suggestions={() => filtered.slice(0, 8).map(t => ({
+            id: t.id,
+            label: t.name,
+            sub: [String(localizedField(t, 'role') ?? t.role ?? ''), t.email].filter(Boolean).join(' · '),
+            thumb: t.avatar || undefined,
+            icon: '👷',
+            onPick: () => choose(t),
+          }))}
+          placeholder="Search mechanics by name, role, skill category, email..."
+          inputClassName="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 ps-10 pe-9 text-xs font-semibold text-deep-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-200"
+          autoFocus
+        >
+          <Search size={16} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
           {search && (
             <button
               onClick={() => setSearch('')}
@@ -1736,7 +1915,7 @@ function TechPickerModal({
               <X size={13} />
             </button>
           )}
-        </div>
+        </SearchSuggest>
 
         {/* Trade / Specialty Filter Pills */}
         {availableRoles.length > 1 && (
@@ -1933,11 +2112,30 @@ function TechPickerModal({
   )
 }
 
-function WorkOrderFormModal({ open, onClose, onSave, technicians }: { open: boolean; onClose: () => void; onSave: (body: Record<string, unknown>) => void; technicians: MaintenanceTechnician[] }) {
+function WorkOrderFormModal({ open, onClose, onSave, technicians, requests = [] }: { open: boolean; onClose: () => void; onSave: (body: Record<string, unknown>) => void; technicians: MaintenanceTechnician[]; requests?: MaintenanceProviderRequest[] }) {
   const list = technicians
   const blank = { boat: '', customer: '', title: '', cat: 'engine', techId: '', bookedRole: '', priority: 'Medium' as WorkOrder['priority'], estHours: 4 }
   const [f, setF] = useState(blank)
-  React.useEffect(() => { if (open) setF(blank) }, [open])
+  /*
+    A job for a customer's request starts in the phase the owner has approved:
+    the repair once a repair price is agreed, otherwise an inspection visit
+    (paid, or free). A walk-in job with no request has no one to approve and
+    is created as before.
+  */
+  const [requestId, setRequestId] = useState('')
+  const [phase, setPhase] = useState<MaintenanceWorkOrderPhase>('repair')
+  const [freeInspection, setFreeInspection] = useState(false)
+  const fromRequest = requests.find(r => r.id === requestId) ?? null
+  React.useEffect(() => { if (open) { setF(blank); setRequestId(''); setFreeInspection(false) } }, [open])
+  const pickRequest = (id: string) => {
+    setRequestId(id)
+    const r = requests.find(x => x.id === id)
+    if (!r) return
+    const p = defaultPhaseFor(r)
+    setPhase(p)
+    setFreeInspection(p === 'inspection' && !inspectionAgreedOn(r) && !repairAgreedOn(r))
+    setF(s => ({ ...s, priority: displayStatus(r.priority) as WorkOrder['priority'] }))
+  }
   const set = (k: keyof typeof f) => (v: any) => setF(s => ({ ...s, [k]: v }))
   // The trades on the workshop's list (the old fixed list if it cannot load).
   const tradeKeys = useShopTradeKeys(CAT_NAMES.map(c => c.key))
@@ -1948,17 +2146,46 @@ function WorkOrderFormModal({ open, onClose, onSave, technicians }: { open: bool
     const roles = technicianRoleOptions(list.find(t => t.id === techId))
     setF(s => ({ ...s, techId, bookedRole: roles[0]?.role ?? '' }))
   }
+  const ready = !fromRequest || phaseReady(fromRequest, phase, freeInspection)
   const submit = () => {
+    const staffing = { technicianId: f.techId || undefined, bookedRole: f.techId && f.bookedRole ? f.bookedRole : undefined, priority: f.priority.toLowerCase(), estimatedHours: f.estHours }
+    if (fromRequest) {
+      if (!ready) { maintToast('The owner has not approved a price for this yet', 'warn'); return }
+      onSave({ requestId: fromRequest.id, phase, ...(phase === 'inspection' && freeInspection && !inspectionAgreedOn(fromRequest) ? { freeInspection: true } : {}), ...staffing })
+      return
+    }
     if (!f.boat.trim() || !f.title.trim()) { maintToast('Fill boat and job title', 'warn'); return }
-    onSave({ boatName: f.boat, customerName: f.customer || undefined, title: f.title, category: f.cat, technicianId: f.techId || undefined, bookedRole: f.techId && f.bookedRole ? f.bookedRole : undefined, priority: f.priority.toLowerCase(), estimatedHours: f.estHours })
+    onSave({ boatName: f.boat, customerName: f.customer || undefined, title: f.title, category: f.cat, ...staffing })
   }
   return (
     <Modal open={open} onClose={onClose} title={translatePortalText("🔧 New work order")} wide>
       <div className="grid gap-4 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <label className="label">{translatePortalText("For a customer request")}</label>
+          <select className="input" value={requestId} onChange={e => pickRequest(e.target.value)}>
+            <option value="">{translatePortalText("No request — walk-in job")}</option>
+            {requests.map(r => (
+              <option key={r.id} value={r.id}>
+                {`REQ-${r.id.slice(-4).toUpperCase()} · ${r.boatName} — ${String(localizedField(r, 'title') ?? r.title)}`}
+              </option>
+            ))}
+          </select>
+        </div>
+        {fromRequest ? (
+          <div className="sm:col-span-2 space-y-3">
+            <div className="rounded-xl bg-sand p-3 text-xs text-slate-600">
+              <p className="text-[13px] font-extrabold text-deep-900">{fromRequest.boatName} — {String(localizedField(fromRequest, 'title') ?? fromRequest.title)}</p>
+              <p className="mt-0.5">{fromRequest.customer?.name ?? translatePortalText('Customer')}</p>
+              <PriceSummary record={fromRequest} />
+            </div>
+            <PhasePicker record={fromRequest} phase={phase} onPhase={setPhase} free={freeInspection} onFree={setFreeInspection} />
+          </div>
+        ) : (<>
         <div><label className="label">{translatePortalText("Boat")}</label><input className="input" value={f.boat} onChange={e => set('boat')(e.target.value)} placeholder={translatePortalText("Boat name")} /></div>
         <div><label className="label">{translatePortalText("Customer")}</label><input className="input" value={f.customer} onChange={e => set('customer')(e.target.value)} placeholder={translatePortalText("Customer name")} /></div>
         <div className="sm:col-span-2"><label className="label">{translatePortalText("Job title")}</label><input className="input" value={f.title} onChange={e => set('title')(e.target.value)} placeholder={translatePortalText("e.g. Port engine cooling repair")} /></div>
         <div><label className="label">{translatePortalText("Category")}</label><select className="input" value={f.cat} onChange={e => set('cat')(e.target.value)}>{tradeKeys.map(k => <option key={k} value={k}>{translatePortalText(catByKey(k).name)}</option>)}</select></div>
+        </>)}
         <div><label className="label">{translatePortalText("Assign technician")}</label><select className="input" value={f.techId} onChange={e => pickTech(e.target.value)}><option value="">{translatePortalText("Assign later")}</option>{list.map(t => { const unapproved = t.approvalStatus === 'pending' || t.approvalStatus === 'rejected'; return <option key={t.id} value={t.id} disabled={unapproved}>{t.name}{t.approvalStatus === 'pending' ? translatePortalText(" (⏳ Awaiting Admin Approval)") : t.approvalStatus === 'rejected' ? translatePortalText(" (✕ Rejected)") : ''}</option> })}</select></div>
         {roleOptions.length > 0 && (
           <div>
@@ -1973,7 +2200,7 @@ function WorkOrderFormModal({ open, onClose, onSave, technicians }: { open: bool
       </div>
       <div className="mt-6 flex justify-end gap-2">
         <button onClick={onClose} className="btn-ghost">{translatePortalText("Cancel")}</button>
-        <button onClick={submit} className="btn-maint">{translatePortalText("Create work order")}</button>
+        <button onClick={submit} disabled={!ready} className="btn-maint disabled:opacity-50">{fromRequest && phase === 'inspection' ? translatePortalText("Book inspection") : translatePortalText("Create work order")}</button>
       </div>
     </Modal>
   )

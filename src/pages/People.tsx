@@ -4,6 +4,7 @@ import { Users, Ship, Heart, Phone, Mail, MessageSquare, Anchor } from 'lucide-r
 import { useNavigate } from 'react-router-dom'
 import { PageHeader, Badge, Modal, toast, SearchInput, Img, ViewToggle, AsyncBlock, EmptyState, ListRowSkeleton } from '../ui'
 import { TablePagination, useTableFilters, type TableFiltersConfig } from '../shared/TableFilters'
+import { suggestFields } from '../shared/SearchSuggest'
 import { boatPhoto } from '../images'
 import { boatTypeLabel, useAsync, useMarina, berthLabel, fmtDate, fmtRelative, formatMoney, humanize } from '../live'
 import { chatApi, idOf, portalApi, reservationsApi, fileUrl, type ApiMarinaBoat, type ApiMarinaCustomer } from '../api'
@@ -37,6 +38,27 @@ function useFavourites() {
 }
 
 // ═══ Customers ═══
+/** Type-ahead for the boat-provider search: a small page of the same server search. */
+const suggestCustomers = async (q: string) => {
+  const r = await portalApi.customers({ search: q, limit: 8 })
+  return suggestFields(r.data.items, [
+    { kind: 'Customer', icon: '👤', get: c => c.name, sub: c => c.email, thumb: c => (c.avatar ? fileUrl(c.avatar) : undefined) },
+    { kind: 'Email', icon: '✉️', get: c => c.email, sub: c => c.name },
+    { kind: 'Phone', icon: '📞', get: c => c.phone, sub: c => c.name },
+    { kind: 'Boat', icon: '🚤', get: c => c.boats?.[0]?.name, sub: c => c.name },
+  ], q)
+}
+
+/** Type-ahead for the boat search: names and registrations from the same server search. */
+const suggestBoats = async (q: string) => {
+  const r = await portalApi.boats({ search: q, limit: 8 })
+  return suggestFields(r.data.items, [
+    { kind: 'Boat', icon: '🚤', get: b => b.name, sub: b => [b.plate, b.owner?.name].filter(Boolean).join(' · ') },
+    { kind: 'Registration number', icon: '🔖', get: b => b.plate, sub: b => b.name },
+    { kind: 'Owner', icon: '👤', get: b => b.owner?.name, sub: b => b.name },
+  ], q)
+}
+
 export function Customers() {
   const { currency } = useMarina()
   const nav = useNavigate()
@@ -75,7 +97,7 @@ export function Customers() {
         sub={translatePortalText(`${total} registered boat owners · profiles, membership, docking history & spend`)}
         actions={<>
           <ViewToggle view={view} onChange={setView} />
-          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search boat providers…")} />
+          <SearchInput value={q} onChange={setQ} debounceMs={250} fetchSuggestions={suggestCustomers} placeholder={translatePortalText("Search boat providers…")} />
         </>} />
 
       <AsyncBlock state={state} loadingLabel="Loading berth holders…"
@@ -276,7 +298,7 @@ export function Boats() {
         sub={translatePortalText(`${total} vessels on the register · ${berthed.length} berthed right now`)}
         actions={<>
           <ViewToggle view={view} onChange={setView} />
-          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search boat or registration…")} />
+          <SearchInput value={q} onChange={setQ} debounceMs={250} fetchSuggestions={suggestBoats} placeholder={translatePortalText("Search boat or registration…")} />
         </>} />
 
       <AsyncBlock state={state} loadingLabel="Loading the register…"

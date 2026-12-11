@@ -19,6 +19,7 @@ import { useAuth } from '../auth'
 import { fmtRelative } from '../live'
 import { getSocket, onSocket } from '../socket'
 import { MessageContent } from './MessageContent'
+import { SearchSuggest, rankSuggestions } from './SearchSuggest'
 import { formatPortalNumber, translatePortalText } from '../i18n/runtime'
 
 
@@ -372,11 +373,21 @@ export function SupportConsole({ title = 'Support', sub, refreshKey = 0 }:
             {translatePortalText(f.label)}
           </button>
         ))}
-        <input
+        {/* Suggests the requests the (debounced) queue search found; picking
+            one opens it. */}
+        <SearchSuggest
+          className="min-w-[220px] flex-1"
           value={search}
-          onChange={e => setSearch(e.target.value)}
-          placeholder={translatePortalText("Search subject or SUP- reference")}
-          className="input !w-auto !min-w-[220px] flex-1 !py-1.5 !text-[12px]"
+          onChange={setSearch}
+          placeholder="Search subject or SUP- reference"
+          inputClassName="input w-full !py-1.5 !text-[12px]"
+          suggestions={(term: string) => rankSuggestions(threads.filter(t => t.support).map(t => ({
+            id: t._id,
+            label: t.subject || t.support!.reference,
+            sub: [t.support!.reference, nameOf(t.support!.openedBy)].filter(Boolean).join(' · '),
+            icon: '🎧',
+            onPick: () => setActiveId(t._id),
+          })), term)}
         />
       </div>
 

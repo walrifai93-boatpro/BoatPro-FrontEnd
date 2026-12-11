@@ -6,6 +6,7 @@ import {
   type BookingStatus, type FuelBooking,
 } from '../fuelData'
 import { fuelApi } from '../fuelApi'
+import { suggestFields, type SuggestField } from '../../shared/SearchSuggest'
 import { useFuel, useFuelResource } from '../fuelStore'
 import { Modal, SearchInput, EmptyState, LoadingState, ErrorState, LoadingButton, toast } from '../../ui'
 import { FuelHeader, FBadge, Metric, FuelViewToggle } from '../fuelUi'
@@ -21,6 +22,19 @@ const TAB_STATUS: Record<string, string | undefined> = {
   'In progress': 'in_progress',
   Completed: 'completed',
   Cancelled: 'cancelled',
+}
+
+/** What a bookings search box suggests: order numbers, boats and customers. */
+const BOOKING_SUGGEST_FIELDS: SuggestField<FuelBooking>[] = [
+  { kind: 'Order', icon: '📋', get: b => b.ref, sub: b => `${b.boat} · ${b.customer}` },
+  { kind: 'Boat', icon: '🚤', get: b => b.boat, sub: b => b.customer },
+  { kind: 'Customer', icon: '👤', get: b => b.customer, thumb: b => b.avatar },
+]
+
+/** Server-side suggestions for the bookings lists — a small page of the same search the list runs. */
+const bookingSuggester = (status: string | undefined, stationId: string | undefined) => async (q: string) => {
+  const r = await fuelApi.bookings({ status, search: q, stationId, limit: 8 })
+  return suggestFields(r.data.items.map(toBooking), BOOKING_SUGGEST_FIELDS, q)
 }
 
 /**
@@ -227,7 +241,9 @@ export function FuelBookings() {
       <StationApprovalNotice />
 
       <div className="flex flex-wrap items-center gap-3">
-        <div className="ms-auto"><SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search order, boat, customer…")} /></div>
+        <div className="ms-auto"><SearchInput value={q} onChange={setQ} debounceMs={250}
+          fetchSuggestions={bookingSuggester('pending', isAllStations ? undefined : currentStationId ?? undefined)}
+          placeholder={translatePortalText("Search order, boat, customer…")} /></div>
       </div>
 
       {res.error ? <ErrorState error={translatePortalText(res.error)} onRetry={() => void res.reload()} />
@@ -570,7 +586,9 @@ export function FuelDeliveries() {
             </button>
           ))}
         </div>
-        <div className="ms-auto"><SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search order, boat, customer…")} /></div>
+        <div className="ms-auto"><SearchInput value={q} onChange={setQ} debounceMs={250}
+          fetchSuggestions={bookingSuggester(TAB_STATUS[tab], isAllStations ? undefined : currentStationId ?? undefined)}
+          placeholder={translatePortalText("Search order, boat, customer…")} /></div>
       </div>
 
       {res.error ? <ErrorState error={translatePortalText(res.error)} onRetry={() => void res.reload()} />

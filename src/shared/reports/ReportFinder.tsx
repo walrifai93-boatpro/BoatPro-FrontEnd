@@ -1,5 +1,6 @@
 import React from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { SearchSuggest } from '../SearchSuggest'
 import {
   ArrowRight, Boxes, Building2, CalendarCheck, Search, ShieldCheck, Users, Wallet, X, type LucideIcon,
 } from 'lucide-react'
@@ -44,6 +45,7 @@ export function ReportFinder({
   const [view, setView] = React.useState<View>('start')
   const [query, setQuery] = React.useState('')
   const searchId = React.useId()
+  const navigate = useNavigate()
 
   const arabic = isPortalArabic()
   const t = TONE[tone]
@@ -102,20 +104,31 @@ export function ReportFinder({
             {translatePortalText('Open a report to see the numbers. You can download it from inside.')}
           </p>
         </div>
-        <div className="relative w-full sm:w-80">
+        {/* The matching reports themselves; picking one opens it. */}
+        <SearchSuggest
+          className="w-full sm:w-80"
+          id={searchId}
+          value={query}
+          onChange={setQuery}
+          placeholder="Search reports — try “payouts”"
+          ariaLabel="Search reports"
+          inputClassName="input !py-2.5 !ps-9 !pe-9 !text-sm"
+          suggestions={(term: string) => items
+            .filter(i => matchesQuery(haystack.get(i.key) ?? '', term))
+            .slice(0, 8)
+            .map(i => {
+              const topic = TOPICS.find(x => x.id === i.topic)
+              return {
+                id: i.key,
+                label: translatePortalText(i.label),
+                sub: translatePortalText(i.plain),
+                kind: topic?.label,
+                icon: React.createElement(TOPIC_ICON[i.topic], { size: 13 }),
+                onPick: () => navigate(`${basePath}/${i.key}`),
+              }
+            })}
+        >
           <Search size={16} aria-hidden className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            id={searchId}
-            type="text"
-            inputMode="search"
-            enterKeyHint="search"
-            autoComplete="off"
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder={translatePortalText('Search reports — try “payouts”')}
-            aria-label={translatePortalText('Search reports')}
-            className="input !py-2.5 !ps-9 !pe-9 !text-sm"
-          />
           {searching && (
             <button
               type="button"
@@ -126,7 +139,7 @@ export function ReportFinder({
               <X size={14} />
             </button>
           )}
-        </div>
+        </SearchSuggest>
       </div>
 
       {showChips && !searching && (

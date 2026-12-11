@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { KeyRound, Eye, EyeOff, RefreshCw, Copy, Mail, MessageCircle, Smartphone, Share2, Search, Check } from 'lucide-react'
 import { useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { Modal, toast } from '../../ui'
+import { SearchSuggest, suggestFields } from '../../shared/SearchSuggest'
 import { ABadge } from '../adminUi'
 import { adminPortalApi, authApi, setRefreshToken, setToken, type AdminAccountDetails, type AdminPortalUser } from '../../api'
 import { roleMeta } from '../roleMeta'
@@ -333,11 +334,16 @@ export function PasswordManager() {
       )}
 
       <div className="mb-4 flex flex-col gap-2.5 sm:flex-row">
-        <div className="relative flex-1">
+        <SearchSuggest className="flex-1" inputClassName="input w-full ps-9" value={tf.query} onChange={tf.setQuery} tone="emerald"
+          suggestions={(term: string) => suggestFields(scoped, [
+            { kind: 'Name', icon: '👤', get: r => r.name, sub: r => r.email },
+            { kind: 'Email', icon: '✉️', get: r => r.email, sub: r => r.name },
+            { kind: 'Phone', icon: '📞', get: r => r.phone, sub: r => r.name },
+            { kind: 'Business', icon: '🏢', get: r => r.business, sub: r => r.name },
+          ], term)}
+          placeholder="Search by name, email, phone or business…">
           <Search size={15} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input value={tf.query} onChange={e => tf.setQuery(e.target.value)} className="input ps-9"
-            placeholder={translatePortalText('Search by name, email, phone or business…')} />
-        </div>
+        </SearchSuggest>
         {businesses.length > 0 && (
           <select value={business} onChange={e => setBusiness(e.target.value)} className="input sm:max-w-xs">
             <option value="">{translatePortalText('Every business')}</option>

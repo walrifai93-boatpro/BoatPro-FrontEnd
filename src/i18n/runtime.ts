@@ -38,10 +38,12 @@ import { PLAIN_BOAT_FUEL_ARABIC_MESSAGES } from './plainBoatFuelMessages'
 import { PLAIN_MAINT_ARABIC_MESSAGES } from './plainMaintMessages'
 import { MAINT_CATEGORY_ARABIC_MESSAGES } from './maintCategoryMessages'
 import { MAINT_TRADE_ARABIC_MESSAGES } from './maintTradeMessages'
+import { MAINT_ESTIMATE_ARABIC_MESSAGES } from './maintEstimateMessages'
 import { TRAINING_ARABIC_MESSAGES } from './trainingMessages'
 import { GAP_PORTAL_5_ARABIC_MESSAGES } from './gapPortal5Messages'
 import { GAP_PORTAL_6_ARABIC_MESSAGES } from './gapPortal6Messages'
 import { GAP_PORTAL_7A_ARABIC_MESSAGES } from './gapPortal7aMessages'
+import { SEARCH_SUGGEST_ARABIC_MESSAGES } from './searchSuggestMessages'
 
 export type PortalLanguage = 'en' | 'ar'
 export const PORTAL_LANGUAGE_KEY = 'boatpro.portal.language'
@@ -279,10 +281,12 @@ addMessages(PLAIN_BOAT_FUEL_ARABIC_MESSAGES, false)
 addMessages(PLAIN_MAINT_ARABIC_MESSAGES, false)
 addMessages(MAINT_CATEGORY_ARABIC_MESSAGES, false)
 addMessages(MAINT_TRADE_ARABIC_MESSAGES, false)
+addMessages(MAINT_ESTIMATE_ARABIC_MESSAGES, false)
 addMessages(TRAINING_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_5_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_6_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_7A_ARABIC_MESSAGES, false)
+addMessages(SEARCH_SUGGEST_ARABIC_MESSAGES, false)
 
 function createPartialTranslationPattern(): RegExp {
   return new RegExp(

@@ -64,7 +64,7 @@ const TONES: Record<string, string> = {
   Diagnosis: 'bg-teal-50 text-teal-700 ring-1 ring-teal-200', 'Awaiting approval': 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
   'Waiting parts': 'bg-orange-50 text-orange-700 ring-1 ring-orange-200', 'In progress': 'bg-violet-50 text-violet-700 ring-1 ring-violet-200',
   'Quality check': 'bg-fuchsia-50 text-fuchsia-700 ring-1 ring-fuchsia-200', Completed: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
-  Delivered: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', Cancelled: 'bg-slate-100 text-slate-500 ring-1 ring-slate-200',
+  Delivered: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', Cancelled: 'bg-slate-100 text-slate-500 ring-1 ring-slate-200', Declined: 'bg-rose-50 text-rose-600 ring-1 ring-rose-200',
   // priority
   Low: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200', Medium: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
   High: 'bg-orange-50 text-orange-700 ring-1 ring-orange-200', Critical: 'bg-rose-50 text-rose-600 ring-1 ring-rose-200',

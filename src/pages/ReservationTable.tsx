@@ -8,6 +8,7 @@ import { boatTypeLabel,
 } from '../live'
 import { reservationsApi, fileUrl, type ApiReservation, type ReservationStatus } from '../api'
 import VendorLogoBadge from '../components/VendorLogoBadge'
+import { suggestFields } from '../shared/SearchSuggest'
 import { formatPortalDate, formatPortalNumber, isPortalArabic, localizedField, translatePortalText, translatePortalTemplate } from '../i18n/runtime'
 
 
@@ -69,6 +70,19 @@ const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => HTML_ESCAPE
 
 const avatarFor = (name?: string, avatar?: string) =>
   fileUrl(avatar) ?? `https://ui-avatars.com/api/?name=${encodeURIComponent(name ?? '?')}&background=e2e8f0&color=475569`
+
+/**
+ * Type-ahead for the reservations search: the server matches boat name,
+ * registration and booking number, so those are what it suggests.
+ */
+const suggestReservations = async (q: string) => {
+  const r = await reservationsApi.list({ status: 'all', search: q, limit: 8 })
+  return suggestFields(r.data.items, [
+    { kind: 'Boat', icon: '🚤', get: x => x.boatName, sub: x => [x.plate, berthLabel(x.pontoon, x.slot)].filter(Boolean).join(' · ') },
+    { kind: 'Registration number', icon: '🔖', get: x => x.plate, sub: x => x.boatName },
+    { kind: 'Booking', icon: '📋', get: x => x.reservationNo, sub: x => x.boatName },
+  ], q)
+}
 
 export default function ReservationTable() {
   const { marina, currency } = useMarina()
@@ -218,7 +232,7 @@ export default function ReservationTable() {
           {/* The server searches boat name, registration and booking/subscription
               numbers only — a guest's name or email finds nothing, so the
               placeholder no longer offers it. */}
-          <div className="max-w-md flex-1"><SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search vessel, registration or booking ID...")} /></div>
+          <div className="max-w-md flex-1"><SearchInput value={q} onChange={setQ} debounceMs={250} fetchSuggestions={suggestReservations} placeholder={translatePortalText("Search vessel, registration or booking ID...")} /></div>
 
           {/* Filters */}
           <div className="flex flex-wrap items-center gap-2 text-xs">

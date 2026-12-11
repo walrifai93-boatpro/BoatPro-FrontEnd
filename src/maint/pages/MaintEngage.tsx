@@ -15,6 +15,7 @@ import {
 export { ALL_MARINE_SPECIALTIES }
 import type { Technician } from '../maintData'
 import { PageWrap } from './_shared'
+import { SearchSuggest, matchesSearch } from '../../shared/SearchSuggest'
 import { Section, Img, CoverPhoto, Modal, Toggle, Stars, Counter, download, toCSV, ListRowSkeleton, TableSkeleton, Spinner, pickFiles } from '../../ui'
 import { maintToast, MaintHeader, MBadge, useCall, CallModal } from '../maintUi'
 import { FleetMap, Fleet3DMap, MapModeToggle, type MapPoint } from '../../fuel/fuelUi'
@@ -396,6 +397,8 @@ function MessagesPage() {
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  /** The conversation list's search — it was a box with nothing behind it. */
+  const [chatQ, setChatQ] = useState('')
   const { call, target, close } = useCall()
 
   const loadChats = useCallback(async () => {
@@ -433,6 +436,24 @@ function MessagesPage() {
   const active = chats.find(c => cidOf(c) === activeId) || null
   const other = (c: ApiChat | null) => c?.participants?.find(p => p._id !== user?._id) ?? c?.participants?.[0] ?? null
   const activeOther = other(active)
+  const shownChats = chatQ.trim()
+    ? chats.filter(c => matchesSearch(`${other(c)?.name ?? ''} ${c.lastMessage?.text ?? ''}`, chatQ))
+    : chats
+  const suggestChats = (term: string) => chats
+    .filter(c => matchesSearch(other(c)?.name ?? '', term))
+    .slice(0, 8)
+    .map(c => {
+      const who = other(c)
+      const cid = cidOf(c)
+      return {
+        id: cid,
+        label: who?.name || translatePortalText('User'),
+        sub: c.lastMessage?.text || undefined,
+        thumb: who?.avatar || avatar(1),
+        // Picking a person opens their conversation.
+        onPick: () => { setActiveId(cid); setChatQ('') },
+      }
+    })
 
   const send = async () => {
     if (!activeId || !draft.trim()) return
@@ -460,11 +481,17 @@ function MessagesPage() {
       <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
         {/* list */}
         <div className="card overflow-hidden">
-          <div className="border-b border-slate-100 p-3"><div className="relative"><Search size={15} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" /><input placeholder={translatePortalText("Search conversations…")} className="input ps-9" /></div></div>
+          <div className="border-b border-slate-100 p-3">
+            <SearchSuggest value={chatQ} onChange={setChatQ} suggestions={suggestChats} tone="violet"
+              placeholder="Search conversations…" inputClassName="input w-full ps-9">
+              <Search size={15} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            </SearchSuggest>
+          </div>
           <div className="max-h-[520px] overflow-y-auto">
             {loadingChats && <ListRowSkeleton count={5} />}
             {!loadingChats && chats.length === 0 && <div className="py-10 text-center text-sm text-slate-400">{translatePortalText("No conversations yet.")}</div>}
-            {chats.map(c => {
+            {!loadingChats && chats.length > 0 && shownChats.length === 0 && <div className="py-10 text-center text-sm text-slate-400">{translatePortalTemplate('Nothing found for “{{query}}”.', { query: chatQ.trim() })}</div>}
+            {shownChats.map(c => {
               const who = other(c)
               const cid = cidOf(c)
               return (

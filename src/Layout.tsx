@@ -20,6 +20,8 @@ import { fmtRelative, marinaCoverPhotos, useMarina, windDir, formatMoney, weathe
 import { monthRevenueGross, useOps } from './opsStore'
 import MarinaStatusBanner from './components/MarinaStatusBanner'
 import { CurrencyToggle } from './CurrencyToggle'
+import { HeaderSearch } from './shared/HeaderSearch'
+import type { SuggestItem } from './shared/SearchSuggest'
 import type { ApiMarina } from './api'
 
 /**
@@ -425,110 +427,51 @@ const HIT_META: Record<string, { kind: string; icon: string }> = {
 
 function GlobalSearch() {
   const nav = useNavigate()
-  const [q, setQ] = useState('')
-  const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(0)
-  const [hits, setHits] = useState<SearchHit[]>([])
-  // "No matches" is only true once the server has answered; until then, or
-  // when it failed, the dropdown says so instead.
-  const [searching, setSearching] = useState(false)
-  const [searchError, setSearchError] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
-  const wrapRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); inputRef.current?.focus() }
-      if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur() }
-    }
-    const onClick = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false) }
-    window.addEventListener('keydown', onKey); window.addEventListener('mousedown', onClick)
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onClick) }
-  }, [])
-
-  // Debounced query against the marina-wide search endpoint.
-  useEffect(() => {
-    const term = q.trim()
-    if (term.length < 2) { setHits([]); setSearching(false); setSearchError(false); return }
-    let stale = false
-    setSearching(true)
-    const t = setTimeout(() => {
-      portalApi.search(term)
-        .then(r => {
-          if (stale) return
-          setHits(r.data.results.map(h => ({
-            kind: HIT_META[h.kind]?.kind ?? (h.kind.replace(/[_-]+/g, ' ').replace(/^\w/, c => c.toUpperCase())),
-            icon: HIT_META[h.kind]?.icon ?? '🔎',
-            title: h.title,
-            sub: h.subtitle ?? '',
-            to: h.href,
-            avatar: h.avatar,
-          })))
-          setSearchError(false)
-          setActive(0)
-        })
-        .catch(() => { if (!stale) { setHits([]); setSearchError(true) } })
-        .finally(() => { if (!stale) setSearching(false) })
-    }, 220)
-    // A late answer for an older term must not overwrite the current one.
-    return () => { stale = true; clearTimeout(t) }
-  }, [q])
-
+  // The server links staff hits to `/people`, which this console has no
+  // route for — the catch-all quietly dropped the operator on the dashboard.
   const go = (h: SearchHit) => {
-    // The server links staff hits to `/people`, which this console has no
-    // route for — the catch-all quietly dropped the operator on the dashboard.
     if (!isMarinaRoute(h.to)) {
       toast(translatePortalText('This result can’t be opened from the marina portal yet.'), 'warn')
       return
     }
-    setOpen(false); setQ(''); toast(translatePortalTemplate('Opening {{kind}} “{{title}}”', { kind: translatePortalText(h.kind).toLowerCase(), title: h.title }), 'info'); nav(h.to)
+    toast(translatePortalTemplate('Opening {{kind}} “{{title}}”', { kind: translatePortalText(h.kind).toLowerCase(), title: h.title }), 'info')
+    nav(h.to)
+  }
+
+  // Marina-wide search: berth codes, bookings (boat name, plate, number) and
+  // work orders. It does not search customers or staff, so the placeholder
+  // does not offer them.
+  const fetchResults = async (term: string): Promise<SuggestItem[]> => {
+    const r = await portalApi.search(term)
+    return r.data.results.map((raw, i) => {
+      const h: SearchHit = {
+        kind: HIT_META[raw.kind]?.kind ?? (raw.kind.replace(/[_-]+/g, ' ').replace(/^\w/, c => c.toUpperCase())),
+        icon: HIT_META[raw.kind]?.icon ?? '🔎',
+        title: raw.title,
+        sub: raw.subtitle ?? '',
+        to: raw.href,
+        avatar: raw.avatar,
+      }
+      return {
+        id: `${raw.kind}:${raw.id ?? i}`,
+        kind: h.kind,
+        icon: h.icon,
+        thumb: h.avatar ? fileUrl(h.avatar) : undefined,
+        label: translatePortalText(h.title),
+        sub: translatePortalText(h.sub),
+        onPick: () => go(h),
+      }
+    })
   }
 
   return (
-    <div ref={wrapRef} className="relative hidden flex-1 max-w-md sm:block">
-      <Search size={16} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-      {/* The placeholder names what the search endpoint actually matches: berth
-          codes, bookings (boat name, plate, number), staff names and work
-          orders — it does not search customers. */}
-      <input ref={inputRef} value={q}
-        onChange={e => { setQ(e.target.value); setOpen(true); setActive(0) }}
-        onFocus={() => setOpen(true)}
-        onKeyDown={e => {
-          if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(a + 1, hits.length - 1)) }
-          else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
-          else if (e.key === 'Enter' && hits[active]) { e.preventDefault(); go(hits[active]) }
-        }}
-        placeholder={translatePortalText("Search berths, bookings, boats, staff, work orders…")} className="input !rounded-full ps-10 pe-14" />
-      <kbd className="absolute end-3.5 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-400">⌘K</kbd>
-      <AnimatePresence>
-        {open && q.trim().length >= 2 && (
-          <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }}
-            className="absolute start-0 end-0 top-full z-50 mt-2 max-h-80 overflow-y-auto rounded-2xl border border-slate-100 bg-white p-2 shadow-lift">
-            {hits.length === 0 ? (
-              <p className={`px-3 py-6 text-center text-sm ${searchError ? 'text-rose-500' : 'text-slate-400'}`}>
-                {searchError
-                  ? translatePortalText('Search isn’t working right now. Please try again in a moment.')
-                  : searching
-                    ? translatePortalText('Searching…')
-                    : translatePortalTemplate('Nothing found for “{{query}}”. Try a berth code, boat name or booking number.', { query: q.trim() })}
-              </p>
-            ) : hits.map((h, i) => (
-              <button key={h.kind + h.title + i} onMouseEnter={() => setActive(i)} onClick={() => go(h)}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition ${i === active ? 'bg-ocean-50' : 'hover:bg-sand'}`}>
-                {h.avatar
-                  ? <img src={fileUrl(h.avatar)} alt="" className="h-8 w-8 shrink-0 rounded-lg object-cover" />
-                  : <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sand text-base">{h.icon}</span>}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-bold text-deep-900">{translatePortalText(h.title)}</span>
-                  <span className="block truncate text-xs text-slate-400">{translatePortalText(h.sub)}</span>
-                </span>
-                <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">{translatePortalText(h.kind)}</span>
-              </button>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    <HeaderSearch
+      recentKey="marina.header"
+      fetchResults={fetchResults}
+      placeholder="Search berths, bookings, boats, work orders…"
+      emptyText="Nothing found for “{{query}}”. Try a berth code, boat name or booking number."
+    />
   )
 }
 

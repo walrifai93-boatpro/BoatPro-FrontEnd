@@ -9,6 +9,7 @@ import { formatPortalNumber, translatePortalTemplate, translatePortalText } from
 import { TONE, isoDay, matchesQuery, resolvePeriod, type PeriodKey, type Tone } from './reportMeta'
 import { ErrorNotice, PeriodChips } from './snapshot'
 import { DownloadMenu, MetricTile } from './ReportView'
+import { SearchSuggest } from '../SearchSuggest'
 import { formatCell } from './reportFormat'
 
 /**
@@ -318,20 +319,26 @@ function ProviderPicker({
         {KINDS.map(k => chip(k.key, k.label, counts.get(k.key) ?? 0))}
       </div>
 
-      <div className="relative mb-2">
+      {/* The matching providers; picking one opens their report. Enter with a
+          single match still opens it straight away. */}
+      <SearchSuggest
+        className="mb-2"
+        inputRef={inputRef}
+        value={query}
+        onChange={setQuery}
+        onKeyDown={e => { if (e.key === 'Enter' && shown.length === 1) { e.preventDefault(); onPick(shown[0].value) } }}
+        placeholder="Search by business name"
+        inputClassName="input !py-2.5 !ps-9 !pe-8"
+        suggestions={() => shown.slice(0, 8).map(o => ({
+          id: o.value,
+          label: o.label,
+          kind: KIND_OF.get(o.group ?? '')?.label,
+          thumb: o.image ? fileUrl(o.image) || undefined : undefined,
+          icon: React.createElement(KIND_OF.get(o.group ?? '')?.icon ?? UserSearch, { size: 13 }),
+          onPick: () => onPick(o.value),
+        }))}
+      >
         <Search size={15} aria-hidden className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input
-          ref={inputRef}
-          type="text"
-          inputMode="search"
-          autoComplete="off"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && shown.length === 1) onPick(shown[0].value) }}
-          placeholder={translatePortalText('Search by business name')}
-          aria-label={translatePortalText('Search by business name')}
-          className="input !py-2.5 !ps-9 !pe-8"
-        />
         {query && (
           <button
             type="button"
@@ -342,7 +349,7 @@ function ProviderPicker({
             <X size={13} />
           </button>
         )}
-      </div>
+      </SearchSuggest>
 
       {!options ? (
         <div aria-busy className="h-40 animate-pulse rounded-xl bg-slate-50" />

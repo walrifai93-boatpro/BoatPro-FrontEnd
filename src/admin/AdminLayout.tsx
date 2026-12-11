@@ -18,6 +18,9 @@ import { LanguageToggle } from '../i18n/LanguageToggle'
 import { localizedField, translatePortalText, translatePortalTemplate, formatPortalDate, formatPortalNumber, formatPortalTime, isPortalArabic} from '../i18n/runtime'
 import { adminPortalApi, ApiNotification } from '../api'
 import { getSocket, onSocket } from '../socket'
+import { HeaderSearch } from '../shared/HeaderSearch'
+import type { SuggestItem } from '../shared/SearchSuggest'
+import { roleMeta } from './roleMeta'
 
 type NavItem = { to: string; label: string; icon: any; badge?: number; roleCount?: string; workerCount?: string; stationApprovalCount?: boolean; marinaApprovalCount?: boolean; maintShopApprovalCount?: boolean }
 type NavPanel = { panel: string; icon: any; accent: string; items: NavItem[] }
@@ -578,13 +581,11 @@ export default function AdminLayout() {
   const [desktopSide, setDesktopSide] = useState(true)
   const [notif, setNotif] = useState(false)
   const [quick, setQuick] = useState(false)
-  const [q, setQ] = useState('')
   const [pendingRoleCounts, setPendingRoleCounts] = useState<Record<string, number>>({})
   const [pendingWorkerCounts, setPendingWorkerCounts] = useState<Record<string, number>>({})
   const [pendingStationApprovals, setPendingStationApprovals] = useState(0)
   const [pendingMarinaApprovals, setPendingMarinaApprovals] = useState(0)
   const [pendingMaintShopApprovals, setPendingMaintShopApprovals] = useState(0)
-  const searchRef = useRef<HTMLInputElement>(null)
   const pulse = usePlatformPulse()
   const nav = useNavigate()
   const { user, logout, adminAccess, refreshAdminAccess } = useAuth()
@@ -627,15 +628,27 @@ export default function AdminLayout() {
 
   const outlet = useOutlet()
 
-  // ⌘K / Ctrl+K focuses the search box the hint advertises. The hint was drawn
-  // with nothing listening for the keys.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchRef.current?.focus() }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  /*
+    People as you type — name, email or business, from the same directory
+    User Management lists. Picking one opens their account there; Enter opens
+    the list filtered to the text (`?q=`, which AdminUsers now reads). ⌘K is
+    handled by HeaderSearch.
+  */
+  const searchPeople = async (term: string): Promise<SuggestItem[]> => {
+    const res = await adminPortalApi.users({ q: term, limit: 8 })
+    return res.data.items.map(u => {
+      const id = String(u.id || u._id)
+      const role = roleMeta(u.role)
+      return {
+        id,
+        label: localizedField<string>(u, 'name', u.name) || u.name || u.email,
+        sub: [u.email, translatePortalText(role.label)].filter(Boolean).join(' · '),
+        thumb: fileUrl(u.avatar) || undefined,
+        icon: role.icon,
+        onPick: () => nav(`/admin/users?q=${encodeURIComponent(u.email || u.name || '')}&open=${encodeURIComponent(id)}`),
+      }
+    })
+  }
   return (
     <div className="min-h-screen overflow-x-hidden">
       <Sidebar open={side} desktopOpen={desktopSide} onClose={() => setSide(false)} onDesktopClose={() => setDesktopSide(false)} pendingRoleCounts={pendingRoleCounts} pendingWorkerCounts={pendingWorkerCounts} pendingStationApprovals={pendingStationApprovals} pendingMarinaApprovals={pendingMarinaApprovals} pendingMaintShopApprovals={pendingMaintShopApprovals} />
@@ -644,17 +657,16 @@ export default function AdminLayout() {
           <div className="flex items-center gap-3 px-4 py-3 md:px-7">
             <button className="lg:hidden btn-ghost !p-2" onClick={() => setSide(true)}><Menu size={18} /></button>
             <button className={`hidden lg:block btn-ghost !p-2 transition-opacity ${desktopSide ? 'opacity-0 pointer-events-none w-0 !p-0' : 'opacity-100'}`} onClick={() => setDesktopSide(true)}><Menu size={18} /></button>
-            <div className={`relative hidden flex-1 max-w-md ${access.can('users:view') ? 'sm:block' : ''}`}>
-              <Search size={16} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              {/* Enter opens User Management with the text as `?q=`. It used to
-                  open the page bare and toast "Searching…" over a list that was
-                  not filtered, and the placeholder promised bookings and
-                  transactions, which nothing here searches. */}
-              <input ref={searchRef} value={q} onChange={e => setQ(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && q.trim()) nav(`/admin/users?q=${encodeURIComponent(q.trim())}`) }}
-                placeholder={translatePortalText('Search people by name, email or ID…')} className="input !rounded-full ps-10 pe-14" />
-              <kbd className="absolute end-3.5 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-400">⌘K</kbd>
-            </div>
+            {/* Only for someone who may read the directory it searches. */}
+            {access.can('users:view') && (
+              <HeaderSearch
+                recentKey="admin.header"
+                fetchResults={searchPeople}
+                onSearch={text => nav(`/admin/users?q=${encodeURIComponent(text)}`)}
+                placeholder="Search people by name, email or business…"
+                tone="emerald"
+              />
+            )}
             <div className="ms-auto flex items-center gap-1.5">
               <button title={translatePortalText('Quick action')} onClick={() => setQuick(true)} className="btn-admin !rounded-full !px-3.5 !py-2 hidden md:inline-flex"><Plus size={16} /> {translatePortalText('Quick action')}</button>
               <ThemeToggle />

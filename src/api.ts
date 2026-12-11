@@ -3182,8 +3182,49 @@ export interface MaintenanceProviderRequest {
   customer?: { id?: string; _id?: string; name?: string; avatar?: string; email?: string; phone?: string };
   /** The real vessel, when the request came from a fleet the owner keeps in BoatPro. */
   boat?: { id?: string; _id?: string; name?: string; category?: string; lengthFt?: number; capacity?: number; engineHours?: number; fuelCapacityL?: number };
-  workOrder?: { id?: string; _id?: string; code?: string; status?: string };
+  workOrder?: { id?: string; _id?: string; code?: string; status?: string; phase?: MaintenanceWorkOrderPhase; paused?: boolean };
+  /**
+   * Every price put to the owner, oldest first — the repair-shop authorisation
+   * trail. Empty (or absent) on requests priced before estimates existed,
+   * which keep the single `quotedAmount` / `customerQuoteResponse` above.
+   */
+  estimates?: MaintenanceEstimate[];
+  /** Sum of the accepted estimates — the most the job can be invoiced at (before VAT). */
+  approvedTotal?: number;
+  /** The estimate waiting for the owner's answer; there is at most one. */
+  pendingEstimate?: MaintenanceEstimate | null;
 }
+/** inspection = a fee to go and assess; repair = the job; additional = extra work found mid-repair. */
+export type MaintenanceEstimateKind = 'inspection' | 'repair' | 'additional'
+export type MaintenanceEstimateLineType = 'labour' | 'parts' | 'fee' | 'other'
+export interface MaintenanceEstimateLine { label: string; type: MaintenanceEstimateLineType; qty: number; unitPrice: number; amount: number }
+export interface MaintenanceEstimate {
+  id: string; _id?: string;
+  kind: MaintenanceEstimateKind;
+  lines: MaintenanceEstimateLine[];
+  subtotal: number;
+  notes?: string;
+  status: 'sent' | 'accepted' | 'declined' | 'withdrawn' | 'superseded';
+  sentAt: string;
+  respondedAt?: string;
+  approvedVia?: 'app' | 'in_person';
+  approvalNote?: string;
+  declineReason?: string;
+}
+export interface MaintenanceEstimateInput {
+  kind: MaintenanceEstimateKind;
+  lines: { label: string; type?: MaintenanceEstimateLineType; qty?: number; unitPrice: number }[];
+  notes?: string;
+}
+/** What every estimate route answers with, so the console redraws from one payload. */
+export interface MaintenanceEstimateResult {
+  estimate: MaintenanceEstimate;
+  request: MaintenanceProviderRequest;
+  approvedTotal: number;
+  pendingEstimate: MaintenanceEstimate | null;
+}
+/** Absent on a work order = repair (every job before inspection visits existed). */
+export type MaintenanceWorkOrderPhase = 'inspection' | 'repair'
 /** The workshop's own booking rules, driving what customers can book. */
 export interface MaintenanceSettings {
   id?: string;
@@ -3261,6 +3302,10 @@ export interface MaintenanceWorkOrder { id: string; _id?: string; code: string; 
   /** Who worked which trade, for how long — each at that person's own rate for
    * it. Empty on single-person single-trade jobs. */
   assignments?: { role: string; roleAr?: string; technician: string; hourlyRate: number; hours: number }[];
+  /** Inspection visit or repair; absent = repair. An inspection visit turns into the repair when the owner accepts a repair estimate. */
+  phase?: MaintenanceWorkOrderPhase;
+  /** Where a job paused for the owner's answer (`awaiting_approval`) goes back to. */
+  resumeStatus?: string;
 }
 export interface MaintenancePart { id: string; _id?: string; sku: string; name: string; nameAr?: string; category?: string; stock: number; minimumStock: number; unitCost: number; supplier?: string; location?: string }
 export interface MaintenanceInvoice { id: string; _id?: string; code: string; customerName: string; boatName: string; labor: number; parts: number; tax: number; discount: number; total: number; status: string; refundedAmount?: number; notes?: string; notesAr?: string; assignments?: { role: string; roleAr?: string }[]; dueDate?: string; paidAt?: string; createdAt: string; customer?: { name?: string; avatar?: string; email?: string }
@@ -3574,7 +3619,19 @@ export const maintenancePortalApi = {
     patch<Ok<{ request: MaintenanceProviderRequest }>>(`/maintenance-portal/requests/${id}/reschedule-proposal`, body),
   withdrawReschedule: (id: string) =>
     patch<Ok<{ request: MaintenanceProviderRequest }>>(`/maintenance-portal/requests/${id}/reschedule-proposal/withdraw`, {}),
-  workOrders: (params?: Record<string, string | number | boolean | undefined>) => get<Ok<Paginated<MaintenanceWorkOrder>>>('/maintenance-portal/work-orders', params),
+  /**
+   * Estimates — the owner's authorisation flow. Sending one on a pending request
+   * accepts it; sending one while the job runs pauses the work order until the
+   * owner answers; sending another supersedes the one still waiting.
+   */
+  sendEstimate: (id: string, body: MaintenanceEstimateInput) =>
+    post<Ok<MaintenanceEstimateResult>>(`/maintenance-portal/requests/${id}/estimates`, body),
+  withdrawEstimate: (id: string, estimateId: string) =>
+    post<Ok<MaintenanceEstimateResult>>(`/maintenance-portal/requests/${id}/estimates/${estimateId}/withdraw`, {}),
+  /** The owner said yes at the desk. Workshop owner/admin only; `note` says how (min 3 chars). */
+  approveEstimateInPerson: (id: string, estimateId: string, note: string) =>
+    post<Ok<MaintenanceEstimateResult>>(`/maintenance-portal/requests/${id}/estimates/${estimateId}/approve-in-person`, { note }),
+  workOrders:(params?: Record<string, string | number | boolean | undefined>) => get<Ok<Paginated<MaintenanceWorkOrder>>>('/maintenance-portal/work-orders', params),
   createWorkOrder: (body: Record<string, unknown>) => post<Ok<{ workOrder: MaintenanceWorkOrder }>>('/maintenance-portal/work-orders', body),
   updateWorkOrder: (id: string, body: Record<string, unknown>) => patch<Ok<{ workOrder: MaintenanceWorkOrder }>>(`/maintenance-portal/work-orders/${id}`, body),
   sendPaymentReminder: (id: string) => post<Ok<{ message: string }>>(`/maintenance-portal/work-orders/${id}/remind-payment`, {}),

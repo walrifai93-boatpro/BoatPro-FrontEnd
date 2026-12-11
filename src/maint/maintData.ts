@@ -176,7 +176,7 @@ export const catChipLabel = (k: string) => { const c = catByKey(k); return isPor
 export type JobStatus =
   | 'Pending' | 'Approved' | 'Scheduled' | 'Assigned' | 'En route' | 'Inspection'
   | 'Diagnosis' | 'Awaiting approval' | 'Waiting parts' | 'In progress'
-  | 'Quality check' | 'Completed' | 'Delivered' | 'Cancelled'
+  | 'Quality check' | 'Completed' | 'Delivered' | 'Cancelled' | 'Declined'
 
 // ── View-model types (backend records are mapped onto these for display) ──
 export type Priority = 'Low' | 'Medium' | 'High' | 'Critical'
@@ -239,6 +239,12 @@ export interface WorkOrder {
   paymentStatus?: 'unpaid' | 'paid'
   /** Linked invoice details */
   invoice?: { id: string; code?: string; status?: string; total?: number; paidAt?: string }
+  /** Inspection visit or repair (absent on the server = repair). */
+  phase?: 'inspection' | 'repair'
+  /** An inspection visit's agreed fee — what it is billed, exactly (0 when free). */
+  inspectionFee?: number
+  /** The request behind the job, with its estimates; absent on walk-in jobs. */
+  requestRecord?: import('../api').MaintenanceProviderRequest
 }
 
 export interface Technician {

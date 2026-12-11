@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react'
 import { Paperclip, BarChart3, X, Send, Loader2 } from 'lucide-react'
 import { chatApi, type ApiMessage } from '../api'
 import { toast, Spinner } from '../ui'
+import { SearchSuggest } from './SearchSuggest'
 import { formatPortalNumber, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 
 
@@ -285,11 +286,21 @@ function ShareReportDialog({
           placeholder={translatePortalText("Add a note (optional)")}
           className="input mb-2 !py-1.5 !text-[12px]"
         />
-        <input
+        {/* Picking a suggestion narrows the list to that report; sharing it
+            stays a deliberate click below, since it sends a message. */}
+        <SearchSuggest
+          className="mb-2"
           value={search}
-          onChange={e => setSearch(e.target.value)}
-          placeholder={translatePortalText("Find a report…")}
-          className="input mb-2 !py-1.5 !text-[12px]"
+          onChange={setSearch}
+          placeholder="Find a report…"
+          inputClassName="input w-full !py-1.5 !text-[12px]"
+          suggestions={(reports ?? []).map(r => ({
+            id: r.key,
+            label: translatePortalText(r.label),
+            sub: translatePortalText(r.description),
+            kind: r.group,
+            icon: <BarChart3 size={12} />,
+          }))}
         />
 
         <div className="min-h-0 flex-1 overflow-y-auto">

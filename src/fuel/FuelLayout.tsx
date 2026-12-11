@@ -18,6 +18,8 @@ import { ThemeToggle } from '../theme'
 import { LanguageToggle } from '../i18n/LanguageToggle'
 import { formatPortalNumber, isPortalArabic, localizedField, portalLocale, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
 import FuelStatusBanner from './components/FuelStatusBanner'
+import { HeaderSearch } from '../shared/HeaderSearch'
+import type { SuggestItem } from '../shared/SearchSuggest'
 import { formatMoney } from '../live'
 
 type NavItem = {
@@ -308,80 +310,36 @@ const HIT_ICON: Record<string, string> = {
 
 function GlobalSearch() {
   const nav = useNavigate()
-  const [q, setQ] = useState('')
-  const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(0)
-  const [hits, setHits] = useState<SearchHit[]>([])
-  const inputRef = useRef<HTMLInputElement>(null)
-  const wrapRef = useRef<HTMLDivElement>(null)
+  const go = (h: SearchHit) => { toast(translatePortalTemplate('Opening {{kind}} “{{title}}”', { kind: isPortalArabic() ? translatePortalText(h.kind) : h.kind.toLowerCase(), title: h.title }), 'info'); nav(h.to) }
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); inputRef.current?.focus() }
-      if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur() }
-    }
-    const onClick = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false) }
-    window.addEventListener('keydown', onKey); window.addEventListener('mousedown', onClick)
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onClick) }
-  }, [])
-
-  // Debounced server search — the portal's index spans orders, tanks,
-  // invoices, fleet and dispatch, which is far more than the page has loaded.
-  useEffect(() => {
-    const term = q.trim()
-    if (!term) { setHits([]); return }
-    let cancelled = false
-    const t = setTimeout(() => {
-      fuelApi.search(term)
-        .then(res => {
-          if (cancelled) return
-          setHits(res.data.results.map(r => ({
-            kind: r.kind, icon: HIT_ICON[r.kind] ?? '🔎', title: r.title, sub: r.subtitle ?? '', to: r.href,
-          })))
-          setActive(0)
-        })
-        .catch(() => { if (!cancelled) setHits([]) })
-    }, 250)
-    return () => { cancelled = true; clearTimeout(t) }
-  }, [q])
-
-  const go = (h: SearchHit) => { setOpen(false); setQ(''); toast(translatePortalTemplate('Opening {{kind}} “{{title}}”', { kind: isPortalArabic() ? translatePortalText(h.kind) : h.kind.toLowerCase(), title: h.title }), 'info'); nav(h.to) }
+  // Server search — the portal's index spans orders, tanks, invoices, fleet
+  // and dispatch, which is far more than the page has loaded.
+  const fetchResults = async (term: string): Promise<SuggestItem[]> => {
+    const res = await fuelApi.search(term)
+    return res.data.results.map((r, i) => {
+      const h: SearchHit = { kind: r.kind, icon: HIT_ICON[r.kind] ?? '🔎', title: r.title, sub: r.subtitle ?? '', to: r.href }
+      return {
+        id: `${r.kind}:${(r as { id?: string }).id ?? i}`,
+        kind: h.kind,
+        icon: h.icon,
+        label: translatePortalText(h.title),
+        sub: translatePortalText(h.sub),
+        onPick: () => go(h),
+      }
+    })
+  }
 
   return (
-    <div ref={wrapRef} className="relative hidden flex-1 max-w-[280px] md:max-w-xs lg:max-w-sm sm:block">
-      <Search size={15} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-      <input ref={inputRef} value={q}
-        onChange={e => { setQ(e.target.value); setOpen(true); setActive(0) }}
-        onFocus={() => setOpen(true)}
-        onKeyDown={e => {
-          if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(a + 1, hits.length - 1)) }
-          else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
-          else if (e.key === 'Enter' && hits[active]) { e.preventDefault(); go(hits[active]) }
-        }}
-        placeholder={translatePortalText("Search orders, tanks, invoices…")}
-        className="h-10 w-full rounded-full border border-slate-200/90 bg-slate-50/80 ps-9 pe-12 text-xs font-medium text-deep-900 placeholder:text-slate-400 transition-all hover:bg-white hover:border-slate-300 focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none" />
-      <kbd className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-extrabold text-slate-400 shadow-2xs">{translatePortalText("⌘K")}</kbd>
-      <AnimatePresence>
-        {open && q.trim() && (
-          <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }}
-            className="absolute start-0 end-0 top-full z-50 mt-2 max-h-80 overflow-y-auto rounded-2xl border border-slate-100 bg-white p-2 shadow-lift">
-            {hits.length === 0 ? (
-              <p className="px-3 py-6 text-center text-sm text-slate-400">{translatePortalText("No matches for “")}{q}”.</p>
-            ) : hits.map((h, i) => (
-              <button key={h.kind + h.title + i} onMouseEnter={() => setActive(i)} onClick={() => go(h)}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition ${i === active ? 'bg-amber-50' : 'hover:bg-sand'}`}>
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sand text-base">{h.icon}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-bold text-deep-900">{translatePortalText(h.title)}</span>
-                  <span className="block truncate text-xs text-slate-400">{translatePortalText(h.sub)}</span>
-                </span>
-                <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">{translatePortalText(h.kind)}</span>
-              </button>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    <HeaderSearch
+      recentKey="fuel.header"
+      fetchResults={fetchResults}
+      placeholder="Search orders, tanks, invoices…"
+      tone="amber"
+      className="relative hidden flex-1 max-w-[280px] md:max-w-xs lg:max-w-sm sm:block"
+      inputClassName="h-10 w-full rounded-full border border-slate-200/90 bg-slate-50/80 ps-9 pe-12 text-xs font-medium text-deep-900 placeholder:text-slate-400 transition-all hover:bg-white hover:border-slate-300 focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
+      iconSize={15}
+      kbdClassName="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-extrabold text-slate-400 shadow-2xs"
+    />
   )
 }
 

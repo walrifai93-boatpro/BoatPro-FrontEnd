@@ -15,6 +15,7 @@ import {
 } from '../../api'
 import { translatePortalText, translatePortalTemplate, formatPortalNumber } from '../../i18n/runtime'
 import { toast, Spinner, Avatar } from '../../ui'
+import { SearchSuggest, rankSuggestions } from '../../shared/SearchSuggest'
 import { useAuth } from '../../auth'
 import { fmtRelative } from '../../live'
 
@@ -543,15 +544,28 @@ function Directory({
             </button>
           ))}
         </div>
-        <label className="relative block">
-          <Search size={13} className="absolute start-2.5 top-1/2 -translate-y-1/2 text-slate-300" />
-          <input
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder={translatePortalText("Search name, business or email…")}
-            className="input !mt-0 !py-1.5 !ps-7 !text-[11.5px]"
-          />
-        </label>
+        {/* The people the (debounced) server search found; picking one starts
+            the conversation, as clicking them in the list does. */}
+        <SearchSuggest
+          value={query}
+          onChange={setQuery}
+          placeholder="Search name, business or email…"
+          inputClassName="input !mt-0 !py-1.5 !ps-7 !text-[11.5px]"
+          suggestions={(term: string) => rankSuggestions(results.map(u => {
+            const id = u.id ?? (u as unknown as { _id: string })._id
+            const business = businessNameOf(u.business)
+            return {
+              id,
+              label: business || u.name,
+              sub: [business ? u.name : '', u.email, translatePortalText(u.role)].filter(Boolean).join(' · '),
+              thumb: fileUrl(u.avatar) || undefined,
+              icon: '👤',
+              onPick: () => { if (busyId === null) onPick(id) },
+            }
+          }), term)}
+        >
+          <Search size={13} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-slate-300" />
+        </SearchSuggest>
       </div>
 
       <div className="flex-1 overflow-y-auto">

@@ -15,6 +15,7 @@ import {
 import { DateField } from '../components/SemanticFormControls'
 import { confirmAndRun } from '../async'
 import { canonicalField, formatPortalDate, formatPortalNumber, localizedField, translatePortalText } from '../i18n/runtime'
+import { suggestFields } from '../shared/SearchSuggest'
 
 
 // ═══ Facilities ═══
@@ -802,7 +803,12 @@ export function Services() {
         sub="Guest requests from the BoatPro app — accept, track, complete & invoice"
         actions={<>
           <button className="btn-primary" onClick={() => setAddingService(true)}><Plus size={15} /> {translatePortalText("Add service")}</button>
-          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search requests…")} />
+          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search requests…")}
+            suggestions={(term: string) => suggestFields(reqs, [
+              { kind: 'Service', icon: '🛎️', get: r => (typeof r.service === 'object' && r.service ? r.service.name : undefined), sub: r => personOf(r.customer)?.name },
+              { kind: 'Customer', icon: '👤', get: r => personOf(r.customer)?.name, sub: r => (typeof r.service === 'object' && r.service ? r.service.name : undefined) },
+              { kind: 'Category', icon: '🏷️', get: r => (typeof r.service === 'object' && r.service?.category ? translatePortalText(humanize(r.service.category)) : undefined) },
+            ], term)} />
         </>} />
 
       {/* Whole-marina figures from the server; a dash until it has answered. */}

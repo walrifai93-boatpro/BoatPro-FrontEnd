@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect, useCallback } from 'react'
 import { Search, SlidersHorizontal, X, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { translatePortalText, isPortalArabic, formatPortalNumber } from '../i18n/runtime'
+import { SearchSuggest, suggestValues } from './SearchSuggest'
 
 /**
  * Search, filtering, and URL-synchronized pagination for the portal's tables.
@@ -170,7 +171,7 @@ export interface TableFiltersState<T> {
  *
  * Applied to both the needle and the haystack, so the two always agree.
  */
-const norm = (v: unknown) =>
+export const norm = (v: unknown) =>
   String(v ?? '')
     .toLowerCase()
     .normalize('NFKD')
@@ -433,20 +434,27 @@ export function TableToolbar<T>({
   const defs = config.filters ?? []
   const [open, setOpen] = useState(false)
   const filterCount = Object.keys(state.values).length
+  const searchFields = config.searchFields
+  const suggestFromRows = useCallback(
+    (q: string) => (searchFields ? suggestValues(rows, searchFields, q) : []),
+    [rows, searchFields],
+  )
 
   return (
     <div className={`mb-4 ${className}`}>
       <div className="flex flex-wrap items-center gap-2">
         {config.searchFields && (
-          <div className="relative min-w-[200px] flex-1 md:max-w-sm">
+          <SearchSuggest
+            className="min-w-[200px] flex-1 md:max-w-sm"
+            value={state.query}
+            onChange={state.setQuery}
+            // What the table already holds: the distinct names, codes and
+            // emails its search would match, so picking one narrows to it.
+            suggestions={suggestFromRows}
+            placeholder={searchPlaceholder}
+            inputClassName="input w-full ps-9"
+          >
             <Search size={14} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              value={state.query}
-              onChange={e => state.setQuery(e.target.value)}
-              placeholder={translatePortalText(searchPlaceholder)}
-              className="input w-full ps-9"
-              aria-label={translatePortalText(searchPlaceholder)}
-            />
             {state.query && (
               <button
                 onClick={() => state.setQuery('')}
@@ -456,7 +464,7 @@ export function TableToolbar<T>({
                 <X size={13} />
               </button>
             )}
-          </div>
+          </SearchSuggest>
         )}
 
         {defs.length > 0 && (

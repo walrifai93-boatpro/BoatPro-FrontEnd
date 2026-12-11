@@ -536,6 +536,27 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
   const list = tf.pagedRows
   const activeRole = tf.values.role ?? ''
 
+  /*
+    The header search lands here as `?q=<text>`, and a person picked from its
+    dropdown as `&open=<id>`. The text used to go into the URL and never be
+    read, so the list opened unfiltered. Both are consumed once applied, so
+    searching the same text again from the header still re-applies it.
+  */
+  const [urlParams, setUrlParams] = useSearchParams()
+  const urlQ = urlParams.get('q')
+  const urlOpen = urlParams.get('open')
+  useEffect(() => {
+    if (urlQ === null) return
+    tf.setQuery(urlQ)
+    if (!urlOpen) setUrlParams(prev => { const p = new URLSearchParams(prev); p.delete('q'); return p }, { replace: true })
+  }, [urlQ])
+  useEffect(() => {
+    if (!urlOpen || loading) return
+    const hit = users.find(u => u.id === urlOpen)
+    if (hit) setSel(hit)
+    setUrlParams(prev => { const p = new URLSearchParams(prev); p.delete('open'); p.delete('q'); return p }, { replace: true })
+  }, [urlOpen, loading, users])
+
   const d = (sel?.details ?? {}) as AdminAccountDetails
   return (
     <PageWrap>

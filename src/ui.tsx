@@ -6,6 +6,7 @@ import { fileUrl } from './api'
 import { formatMoney, useMarinaOptional } from './live'
 import { useCurrency } from './currency'
 import { formatPortalNumber, isPortalArabic, localizedField, translatePortalText } from './i18n/runtime'
+import { SearchSuggest, type SearchSuggestProps } from './shared/SearchSuggest'
 
 // ── toast bus ──────────────────────────────────────────────────
 // Moved to src/async/toast.tsx, which adds the loading→settled lifecycle,
@@ -633,12 +634,61 @@ export function ViewToggle({ view, onChange }: { view: 'card' | 'table'; onChang
     </div>
   )
 }
-export function SearchInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+/**
+ * The page-level search box, with type-ahead suggestions.
+ *
+ * `suggestions` / `fetchSuggestions` feed the dropdown (see SearchSuggest).
+ * `debounceMs` is for pages whose list is fetched from the server on every
+ * change of `value`: the box keeps its own text and reports it once typing
+ * pauses, instead of one request per keystroke. Picking a suggestion or
+ * pressing Enter reports it at once.
+ */
+export function SearchInput({
+  value, onChange, placeholder, suggestions, fetchSuggestions, debounceMs, onSearch, recentKey, minChars,
+}: {
+  value: string
+  onChange: (v: string) => void
+  placeholder: string
+  suggestions?: SearchSuggestProps['suggestions']
+  fetchSuggestions?: SearchSuggestProps['fetchSuggestions']
+  debounceMs?: number
+  onSearch?: (v: string) => void
+  recentKey?: string | false
+  minChars?: number
+}) {
+  const [text, setText] = useState(value)
+  const emitted = useRef(value)
+  // A parent clearing or replacing the search (a reset button, a tab change) wins.
+  useEffect(() => {
+    if (value !== emitted.current) { emitted.current = value; setText(value) }
+  }, [value])
+  useEffect(() => {
+    if (!debounceMs || text === emitted.current) return
+    const t = setTimeout(() => { emitted.current = text; onChange(text) }, debounceMs)
+    return () => clearTimeout(t)
+  }, [text, debounceMs])
+  const change = (v: string) => {
+    setText(v)
+    if (!debounceMs) { emitted.current = v; onChange(v) }
+  }
+  const flush = (v: string) => {
+    if (v !== emitted.current) { emitted.current = v; onChange(v) }
+    onSearch?.(v)
+  }
   return (
-    <div className="relative">
+    <SearchSuggest
+      value={debounceMs ? text : value}
+      onChange={change}
+      onSearch={flush}
+      suggestions={suggestions}
+      fetchSuggestions={fetchSuggestions}
+      minChars={minChars}
+      recentKey={recentKey}
+      placeholder={placeholder}
+      inputClassName="input ps-9 md:w-72"
+    >
       <span className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400">🔍</span>
-      <input value={value} onChange={e => onChange(e.target.value)} placeholder={translatePortalText(placeholder)} className="input ps-9 md:w-72" />
-    </div>
+    </SearchSuggest>
   )
 }
 export const fadeStagger = (i: number) => ({ initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 }, transition: { delay: i * 0.05 } })

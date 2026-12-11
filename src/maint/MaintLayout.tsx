@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, useOutlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
-import type { ApiMaintAccess, MaintenanceWorkerPermission, ApiNotification, ApiMaintenanceShop } from '../api'
-import { notificationsApi, maintenanceShopApi, maintenancePortalApi, chatApi } from '../api'
+import type { ApiMaintAccess, MaintenanceWorkerPermission, ApiNotification, ApiMaintenanceShop, MaintenanceProviderRequest, MaintenanceWorkOrder } from '../api'
+import { notificationsApi, maintenanceShopApi, maintenancePortalApi, chatApi, fileUrl } from '../api'
+import { HeaderSearch } from '../shared/HeaderSearch'
+import { matchesSearch, searchTokens, type SuggestItem } from '../shared/SearchSuggest'
 import { onSocket } from '../socket'
 import { useMaintLive } from './maintLive'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -307,6 +309,95 @@ function QuickDrawer({ open, onClose }: { open: boolean; onClose: () => void }) 
   )
 }
 
+/** A request's reference, as the requests list shows it. */
+const requestRef = (id: string) => `REQ-${id.slice(-4).toUpperCase()}`
+
+/**
+ * The maintenance console's header search. It used to throw the query away —
+ * Enter opened Work Orders unfiltered and toasted "Searching…". Now it
+ * searches: customers, requests and work orders on the server, merged with the
+ * recent requests and work orders cached for a minute (which match what only
+ * the console knows, like the REQ- reference). Picking a result opens it.
+ */
+function MaintGlobalSearch() {
+  const nav = useNavigate()
+  const { maintAccess } = useAuth()
+  const can = (perm: MaintenanceWorkerPermission) => !maintAccess || maintAccess.isOwner || maintAccess.permissions.includes(perm)
+  const canRequests = can('requests')
+  const lists = useRef<{ at: number; requests: MaintenanceProviderRequest[]; workOrders: MaintenanceWorkOrder[] } | null>(null)
+
+  const loadLists = async () => {
+    if (lists.current && Date.now() - lists.current.at < 60_000) return lists.current
+    const [requests, workOrders] = await Promise.all([
+      canRequests ? maintenancePortalApi.requests({ limit: 100 }).then(r => r.data.items).catch(() => [] as MaintenanceProviderRequest[]) : Promise.resolve([] as MaintenanceProviderRequest[]),
+      maintenancePortalApi.workOrders({ limit: 100 }).then(r => r.data.items).catch(() => [] as MaintenanceWorkOrder[]),
+    ])
+    lists.current = { at: Date.now(), requests, workOrders }
+    return lists.current
+  }
+
+  const fetchResults = async (term: string): Promise<SuggestItem[]> => {
+    const [cached, customers, foundRequests, foundOrders] = await Promise.all([
+      loadLists(),
+      canRequests ? maintenancePortalApi.customers({ search: term }).then(r => r.data.customers).catch(() => []) : Promise.resolve([]),
+      // The server searches every job, not just the 100 most recent cached
+      // above; the cache still matches what only the console knows (the REQ-
+      // reference, Arabic titles, the technician's name). Merged by id.
+      canRequests
+        ? maintenancePortalApi.requests({ search: term, limit: 8 }).then(r => r.data.items).catch(() => [] as MaintenanceProviderRequest[])
+        : Promise.resolve([] as MaintenanceProviderRequest[]),
+      maintenancePortalApi.workOrders({ search: term, limit: 8 }).then(r => r.data.items).catch(() => [] as MaintenanceWorkOrder[]),
+    ])
+    const byId = <T extends { id: string }>(a: T[], b: T[]) => [...new Map([...a, ...b].map(x => [x.id, x])).values()]
+    const requests = byId(foundRequests, cached.requests)
+    const workOrders = byId(foundOrders, cached.workOrders)
+    const tokens = searchTokens(term)
+    const orders: SuggestItem[] = workOrders
+      .filter(w => matchesSearch([w.code, w.boatName, w.customerName, w.title, w.titleAr, w.technician?.name].filter(Boolean).join(' '), tokens))
+      .slice(0, 4)
+      .map(w => ({
+        id: `wo:${w.id}`,
+        kind: 'Work orders',
+        icon: '🔧',
+        label: `${w.code} · ${String(localizedField(w, 'title') ?? w.title)}`,
+        sub: [w.boatName, w.customerName].filter(Boolean).join(' · '),
+        onPick: () => nav(`/maint/workorders?open=${encodeURIComponent(w.id)}`),
+      }))
+    const reqs: SuggestItem[] = requests
+      .filter(r => matchesSearch([requestRef(r.id), r.boatName, r.customer?.name, r.title, r.titleAr].filter(Boolean).join(' '), tokens))
+      .slice(0, 4)
+      .map(r => ({
+        id: `rq:${r.id}`,
+        kind: 'Requests',
+        icon: '📋',
+        label: `${requestRef(r.id)} · ${String(localizedField(r, 'title') ?? r.title)}`,
+        sub: [r.boatName, r.customer?.name].filter(Boolean).join(' · '),
+        onPick: () => nav(`/maint/requests?q=${encodeURIComponent(requestRef(r.id))}`),
+      }))
+    const people: SuggestItem[] = customers.slice(0, 4).map(c => ({
+      id: `cu:${c.id}`,
+      kind: 'Customers',
+      icon: '👤',
+      thumb: c.avatar ? fileUrl(c.avatar) : undefined,
+      label: c.name,
+      sub: [c.email, c.phone].filter(Boolean).join(' · '),
+      // Their requests — the console has no customer page of its own.
+      onPick: () => nav(`/maint/requests?q=${encodeURIComponent(c.name)}`),
+    }))
+    return [...orders, ...reqs, ...people]
+  }
+
+  return (
+    <HeaderSearch
+      recentKey="maint.header"
+      fetchResults={fetchResults}
+      onSearch={canRequests ? (text => nav(`/maint/requests?q=${encodeURIComponent(text)}`)) : undefined}
+      placeholder="Search work orders, requests, boats, customers…"
+      tone="violet"
+    />
+  )
+}
+
 function Splash() {
   return (
     <motion.div exit={{ opacity: 0, scale: 1.06 }} transition={{ duration: 0.5 }}
@@ -357,7 +448,6 @@ export default function MaintLayout() {
   const [desktopSide, setDesktopSide] = useState(true)
   const [notif, setNotif] = useState(false)
   const [quick, setQuick] = useState(false)
-  const [q, setQ] = useState('')
   const [notifs, setNotifs] = useState<ApiNotification[]>([])
   const [notifsLoading, setNotifsLoading] = useState(true)
   const unreadCount = notifs.filter(n => !n.isRead).length
@@ -498,13 +588,7 @@ export default function MaintLayout() {
           <div className="flex items-center gap-3 px-4 py-3 md:px-7">
             <button className="lg:hidden btn-ghost !p-2" onClick={() => setSide(true)}><Menu size={18} /></button>
             <button className={`hidden lg:block btn-ghost !p-2 transition-opacity ${desktopSide ? 'opacity-0 pointer-events-none w-0 !p-0' : 'opacity-100'}`} onClick={() => setDesktopSide(true)}><Menu size={18} /></button>
-            <div className="relative hidden flex-1 max-w-md sm:block">
-              <Search size={16} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input value={q} onChange={e => setQ(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && q.trim()) { nav('/maint/workorders'); maintToast(`Searching “${q}”…`, 'info') } }}
-                placeholder={translatePortalText("Search jobs, boats, parts, technicians…")} className="input !rounded-full ps-10 pe-14" />
-              <kbd className="absolute end-3.5 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-400">{translatePortalText("⌘K")}</kbd>
-            </div>
+            <MaintGlobalSearch />
             <div className="ms-auto flex items-center gap-1.5">
               <button title={translatePortalText("Quick actions")} onClick={() => setQuick(true)} className="btn-maint !rounded-full !px-3.5 !py-2 hidden md:inline-flex"><Plus size={16} /> {translatePortalText("Quick action")}</button>
               <ThemeToggle />

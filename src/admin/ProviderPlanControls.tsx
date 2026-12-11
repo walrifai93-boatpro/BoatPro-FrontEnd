@@ -5,6 +5,7 @@ import {
   Loader2, RefreshCw, Search, Sparkles, Undo2, Wallet, X,
 } from 'lucide-react'
 import { Modal, toast } from '../ui'
+import { SearchSuggest, suggestFields } from '../shared/SearchSuggest'
 import { confirmAndRun, errorMessage } from '../async'
 import {
   providerBillingApi, SUBSCRIPTION_OFFER_KINDS, COMMISSION_OFFER_KINDS,
@@ -611,10 +612,16 @@ export function GiveOfferModal({ open, onClose, candidates, initialSelected, loc
               <label className="label">{t('Providers')}</label>
               <div className="overflow-hidden rounded-xl border border-slate-100">
                 <div className="flex flex-wrap gap-2 border-b border-slate-100 bg-sand/60 p-2">
-                  <div className="relative min-w-[10rem] flex-1">
+                  <SearchSuggest className="min-w-[10rem] flex-1" inputClassName="input !py-1.5 !ps-8" value={query} onChange={setQuery}
+                    tone="emerald"
+                    suggestions={(term: string) => suggestFields(candidates, [
+                      { kind: 'Business', icon: '🏢', get: c => c.businessName, sub: c => c.email },
+                      { kind: 'Email', icon: '✉️', get: c => c.email, sub: c => c.businessName },
+                      { kind: 'Package', icon: '📦', get: c => c.packageName },
+                    ], term)}
+                    placeholder="Search business, email or package…">
                     <Search size={13} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input className="input !py-1.5 !ps-8" value={query} onChange={e => setQuery(e.target.value)} placeholder={t('Search business, email or package…')} />
-                  </div>
+                  </SearchSuggest>
                   <select className="input !w-auto !py-1.5 text-xs font-bold" value={typeFilter} onChange={e => setTypeFilter(e.target.value as '' | ProviderTypeKey)}>
                     <option value="">{t('All provider types')}</option>
                     {(Object.keys(PROVIDER_TYPE_LABEL) as ProviderTypeKey[]).map(k => <option key={k} value={k}>{PROVIDER_TYPE_ICON[k]} {t(PROVIDER_TYPE_LABEL[k])}</option>)}

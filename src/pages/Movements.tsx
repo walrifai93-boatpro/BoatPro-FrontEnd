@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowLeftRight, Megaphone, FileText, ArrowUpRight, ArrowDownLeft, Plus } from 'lucide-react'
 import { PageHeader, Badge, Section, Img, Modal, toast, Progress, SearchInput, ViewToggle, LoadingState, ErrorState } from '../ui'
@@ -14,6 +14,7 @@ import {
 import { confirm, confirmAndRun } from '../async'
 import { onSocket } from '../socket'
 import { TablePagination, useTableFilters, type TableFiltersConfig } from '../shared/TableFilters'
+import { suggestFields } from '../shared/SearchSuggest'
 import { DateField } from '../components/SemanticFormControls'
 import VendorLogoBadge from '../components/VendorLogoBadge'
 import { formatPortalClock, formatPortalDate, formatPortalNumber, translatePortalText } from '../i18n/runtime'
@@ -157,6 +158,18 @@ export default function Movements() {
   }, [])
 
   const match = (text: string) => text.toLowerCase().includes(q.trim().toLowerCase())
+
+  /** The vessels, guests and berths on this board, offered as you type. */
+  const suggestRows = useMemo(() => [
+    ...movements.map(m => ({ boat: m.boatName, plate: m.plate ?? '', berth: berthLabel(m.pontoon, m.slot), guest: personOf(m.boater)?.name ?? '' })),
+    ...reservations.map(r => ({ boat: r.boatName, plate: r.plate ?? '', berth: berthLabel(r.pontoon, r.slot), guest: personOf(r.subscriber)?.name ?? '' })),
+  ], [movements, reservations])
+  const suggest = useCallback((term: string) => suggestFields(suggestRows, [
+    { kind: 'Boat', icon: '🚤', get: x => x.boat, sub: x => [x.plate, x.berth].filter(Boolean).join(' · ') },
+    { kind: 'Registration number', icon: '🔖', get: x => x.plate, sub: x => x.boat },
+    { kind: 'Guest', icon: '👤', get: x => x.guest, sub: x => x.boat },
+    { kind: 'Berth', icon: '⚓', get: x => x.berth, sub: x => x.boat },
+  ], term), [suggestRows])
 
   /** Arrivals still to happen. */
   const arrivals = useMemo(
@@ -490,7 +503,7 @@ export default function Movements() {
           <div className="flex items-center gap-2">
             <ViewToggle view={view} onChange={setView} />
             <button className="btn-primary" onClick={() => setScheduling(true)}><Plus size={15} /> {translatePortalText("Schedule")}</button>
-            <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search vessel, guest or berth...")} />
+            <SearchInput value={q} onChange={setQ} suggestions={suggest} placeholder={translatePortalText("Search vessel, guest or berth...")} />
           </div>
         }
       />

@@ -48,7 +48,7 @@ export const ADMIN_ARABIC_MESSAGES: Record<string, string> = {
   'Keep hidden': 'إبقاء مخفي',
   'Restore review': 'استعادة التقييم',
   'Reject as false': 'رفض كمزوّر',
-  'Clear': 'تبرئة',
+  'Clear': 'مسح',
   'Confirm & warn': 'تأكيد وتحذير',
   'Confirm link': 'تأكيد الارتباط',
   'Not linked': 'غير مرتبطة',

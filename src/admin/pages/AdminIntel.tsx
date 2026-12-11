@@ -9,6 +9,7 @@ import { AIMG } from '../adminData'
 import { PageWrap } from './_shared'
 import { AIInstructionsModal } from './AIInstructions'
 import { Section, toast, Toggle, Img, LoadingState } from '../../ui'
+import { SearchSuggest } from '../../shared/SearchSuggest'
 import { AdminHeader } from '../adminUi'
 import { adminPortalApi } from '../../api'
 import { confirm } from '../../async'
@@ -323,14 +324,20 @@ function SecurityPage() {
         sub={translatePortalText('Control user sign-in options, password recovery channels, onboarding methods, and platform security policies')}
         actions={
           <div className="flex items-center gap-2">
-            <div className="relative">
-              <input
-                type="text"
-                placeholder={translatePortalText('Search settings...')}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-48 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 placeholder-slate-400 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-              />
+            <SearchSuggest
+              placeholder="Search settings..."
+              value={searchQuery}
+              onChange={setSearchQuery}
+              tone="emerald"
+              // The settings themselves, by the name the page shows.
+              suggestions={settings.filter(s => SECURITY_META[s.key]).map(s => ({
+                id: s.key,
+                label: translatePortalText(SECURITY_META[s.key].name),
+                sub: translatePortalText(SECURITY_META[s.key].desc),
+                icon: s.enabled ? '🟢' : '⚪',
+              }))}
+              inputClassName="w-48 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 placeholder-slate-400 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
+            >
               {searchQuery && (
                 <button
                   onClick={() => setSearchQuery('')}
@@ -339,7 +346,7 @@ function SecurityPage() {
                   ✕
                 </button>
               )}
-            </div>
+            </SearchSuggest>
           </div>
         }
       >

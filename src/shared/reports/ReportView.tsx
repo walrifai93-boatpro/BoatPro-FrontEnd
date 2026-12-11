@@ -11,6 +11,7 @@ import {
   type ReportFilterDef, type ReportMetric, type ReportRowLink, type ReportRun, type ReportSeries,
 } from '../../api/platform'
 import { toast, Spinner } from '../../ui'
+import { SearchSuggest, suggestFields } from '../SearchSuggest'
 import { confirm } from '../../async/confirm'
 import { errorMessage } from '../../async/errors'
 import {
@@ -515,18 +516,19 @@ export function ReportView({
                     : translatePortalTemplate('{{count}} rows', { count: formatPortalNumber(run.matchedRows) })}
                 </span>
               </h2>
-              <div className="relative w-full sm:w-64">
+              {/* Suggests the text values in the rows on screen, grouped by column. */}
+              <SearchSuggest
+                className="w-full sm:w-64"
+                value={search}
+                onChange={setSearch}
+                placeholder="Search in this report"
+                inputClassName="input !py-2 !ps-9 !pe-8"
+                suggestions={(term: string) => (run ? suggestFields(run.rows, run.columns.map(c => ({
+                  kind: c.header,
+                  get: (r: Record<string, unknown>) => (typeof r[c.key] === 'string' ? (r[c.key] as string) : undefined),
+                })), term) : [])}
+              >
                 <Search size={15} aria-hidden className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  inputMode="search"
-                  autoComplete="off"
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  placeholder={translatePortalText('Search in this report')}
-                  aria-label={translatePortalText('Search in this report')}
-                  className="input !py-2 !ps-9 !pe-8"
-                />
                 {search && (
                   <button
                     type="button"
@@ -537,7 +539,7 @@ export function ReportView({
                     <X size={13} />
                   </button>
                 )}
-              </div>
+              </SearchSuggest>
             </header>
 
             {noRows ? (

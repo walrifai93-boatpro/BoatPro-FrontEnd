@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { BookMarked, Check, X, Wand2, Plus, Sparkles, ShieldCheck, Eye, FileCheck, AlertTriangle } from 'lucide-react'
 import { PageHeader, Badge, Modal, toast, SearchInput, EmptyState, ViewToggle, LoadingState, ErrorState } from '../ui'
 import { TablePagination, useTableFilters, type TableFiltersConfig } from '../shared/TableFilters'
+import { suggestFields } from '../shared/SearchSuggest'
 import {
   useAsync, useMarina, berthLabel, fmtDate, fmtDateTime, formatMoney, humanize, personOf, todayIso,
   RESERVATION_LABELS,
@@ -70,6 +71,19 @@ const marinaRefundSar = (r: ApiReservation) =>
 
 const avatarFor = (name?: string, avatar?: string) =>
   fileUrl(avatar) ?? `https://ui-avatars.com/api/?name=${encodeURIComponent(name ?? '?')}&background=e2e8f0&color=475569`
+
+/**
+ * Type-ahead for the reservations search: the server matches boat name,
+ * registration and booking number, so those are what it suggests.
+ */
+const suggestReservations = async (q: string) => {
+  const r = await reservationsApi.list({ status: 'all', search: q, limit: 8 })
+  return suggestFields(r.data.items, [
+    { kind: 'Boat', icon: '🚤', get: x => x.boatName, sub: x => [x.plate, berthLabel(x.pontoon, x.slot)].filter(Boolean).join(' · ') },
+    { kind: 'Registration number', icon: '🔖', get: x => x.plate, sub: x => x.boatName },
+    { kind: 'Booking', icon: '📋', get: x => x.reservationNo, sub: x => x.boatName },
+  ], q)
+}
 
 export default function Reservations() {
   const { currency } = useMarina()
@@ -284,7 +298,7 @@ export default function Reservations() {
         actions={<>
           <button className="btn-primary" onClick={() => setCreating(true)}><Plus size={15} /> {translatePortalText("New booking")}</button>
           <ViewToggle view={view} onChange={setView} />
-          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search boat, registration or booking…")} />
+          <SearchInput value={q} onChange={setQ} debounceMs={250} fetchSuggestions={suggestReservations} placeholder={translatePortalText("Search boat, registration or booking…")} />
         </>} />
 
       <div className="mb-5 flex flex-wrap gap-2">

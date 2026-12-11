@@ -4,6 +4,7 @@ import { motion } from 'framer-motion'
 import { Anchor, Plus, Pencil, Trash2, Droplets, Zap, Wifi, Camera, AlertTriangle } from 'lucide-react'
 import { PageHeader, Badge, Modal, toast, SearchInput, ViewToggle, AsyncBlock, EmptyState } from '../ui'
 import { TablePagination, useTableFilters, type TableFiltersConfig } from '../shared/TableFilters'
+import { suggestFields } from '../shared/SearchSuggest'
 import { confirmAndRun } from '../async'
 import { useAsync, useMarina, berthLabel, fmtDate, formatMoney, humanize, RESERVATION_LABELS } from '../live'
 import { useOps } from '../opsStore'
@@ -350,7 +351,11 @@ export default function Berths() {
         )}
 
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search by berth, type or boat…")} />
+          <SearchInput value={q} onChange={setQ} placeholder={translatePortalText("Search by berth, type or boat…")}
+            suggestions={(term: string) => suggestFields(berths, [
+              { kind: 'Berth', icon: '⚓', get: b => code(b), sub: b => b.reservation?.boatName },
+              { kind: 'Boat', icon: '🚤', get: b => b.reservation?.boatName, sub: b => code(b) },
+            ], term)} />
           {['All', ...docks].map(d => (
             <button key={d} onClick={() => setDock(d)} className={`chip transition ${dock === d ? 'bg-deep-900 text-white' : 'bg-white ring-1 ring-slate-200 text-slate-500 hover:ring-ocean-300'}`}>{d === 'All' ? translatePortalText('All docks') : `${translatePortalText('Dock ')}${d}`}</button>
           ))}

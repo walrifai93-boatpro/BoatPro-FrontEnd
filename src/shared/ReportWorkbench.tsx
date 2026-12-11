@@ -15,6 +15,7 @@ import {
   type ReportPortal,
 } from '../api/platform'
 import { toast, Spinner } from '../ui'
+import { SearchSuggest, suggestFields } from './SearchSuggest'
 import { confirm } from '../async/confirm'
 import { useAuth } from '../auth'
 import { formatPortalDate, formatPortalNumber, isPortalArabic, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
@@ -799,15 +800,20 @@ export function ReportWorkbench({
             behaves differently: it finds rows within the result rather than
             redefining what the result is. The metric cards deliberately ignore it. */}
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
-            <Search size={13} className="absolute start-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              placeholder={translatePortalText("Find in results…")}
-              className="input !py-1.5 !ps-8 !text-[12px]"
-            />
-          </div>
+          {/* Suggests the text values in the rows on screen, grouped by column. */}
+          <SearchSuggest
+            className="min-w-[220px] flex-1"
+            value={search}
+            onChange={setSearch}
+            placeholder="Find in results…"
+            inputClassName="input !py-1.5 !ps-8 !text-[12px]"
+            suggestions={(term: string) => (run ? suggestFields(run.rows, run.columns.map(c => ({
+              kind: c.header,
+              get: (r: Record<string, unknown>) => (typeof r[c.key] === 'string' ? (r[c.key] as string) : undefined),
+            })), term) : [])}
+          >
+            <Search size={13} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          </SearchSuggest>
           {/* Only when the *search* narrowed the set — the pager below reports the
               page window, and repeating it here said the same thing twice while
               hiding the one fact it did not cover. */}
