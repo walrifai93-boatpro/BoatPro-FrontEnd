@@ -1,1 +1,0 @@
-import{w as e}from"./index-DAeblVDE.js";function i(r){if(!r||typeof r!="object")return;const t=typeof r.businessNameAr=="string"?r.businessNameAr.trim():"";return e()&&t?t:typeof r.businessName=="string"&&r.businessName||void 0}export{i as b};

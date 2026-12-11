@@ -131,6 +131,7 @@ const AdminFuelStationApprovals = lazyPage(() => import('./admin/pages/AdminFuel
 const AdminMarinaApprovals = lazyPage(() => import('./admin/pages/AdminMarinaApprovals'))
 const AdminMaintShopApprovals = lazyPage(() => import('./admin/pages/AdminMaintShopApprovals'))
 const AdminMaintCategories = lazyPage(() => import('./admin/pages/AdminMaintCategories'))
+const AdminMaintTrades = lazyPage(() => import('./admin/pages/AdminMaintTrades'))
 const AdminAddOnRequests = lazyPage(() => import('./admin/pages/AdminAddOnRequests'))
 const AdminFeaturedListings = lazyPage(() => import('./admin/pages/AdminFeaturedListings'))
 const AdminSupportAgents = lazyPage(() => import('./admin/pages/AdminSupportAgents'))
@@ -514,6 +515,7 @@ export default function App() {
           <Route path="maintenance/workers" element={<ProviderWorkers cfg={CFGS.maintenance} />} />
           <Route path="maintenance/approvals" element={<AdminMaintShopApprovals />} />
           <Route path="maintenance/categories" element={<AdminMaintCategories />} />
+          <Route path="maintenance/trades" element={<AdminMaintTrades />} />
           <Route path="maintenance/commission-revenue" element={<ProviderCommissionRevenue cfg={CFGS.maintenance} />} />
           <Route path="maintenance/package-revenue" element={<ProviderPackageRevenue cfg={CFGS.maintenance} />} />
           <Route path="maintenance/reviews" element={<ProviderReviews cfg={CFGS.maintenance} />} />

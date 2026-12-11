@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Users, BadgeCheck, Sailboat, CalendarCheck2, Landmark, Percent, Ticket, TicketPercent,
   Star, Headset, BarChart3, Siren, Bot, Search, Menu, X, Plus, Radar, LogOut, Bell, Crown,
   Anchor, Fuel, Wrench, ShoppingBag, ShieldCheck, ChevronDown, LayoutGrid, ClipboardList, TrendingUp, CalendarDays, FileCheck2,
-  ShieldAlert, Sparkles, Megaphone, FlaskConical, Rocket, Tags, UserCog, Eye, History, Layers, GraduationCap } from 'lucide-react'
+  ShieldAlert, Sparkles, Megaphone, FlaskConical, Rocket, Tags, UserCog, Eye, History, Layers, GraduationCap, Hammer } from 'lucide-react'
 import { avatar } from './adminData'
 import { adminRouteAllowed, adminRouteViewOnly, firstAllowedAdminRoute, useAdminPermissions } from './adminAccess'
 import type { AdminAccess } from '../api/adminTeam'
@@ -121,6 +121,8 @@ const NAV: NavPanel[] = [
       { to: '/admin/maintenance/addon-requests', label: 'Add-On Requests', icon: Sparkles },
       // Normal maintenance, boat ramps and whatever the admin adds — each with its own plans, add-ons, menu and workers.
       { to: '/admin/maintenance/categories', label: 'Service Categories', icon: Layers },
+      // Engine, electrical, hull… — the main list workshops pick from, and the trades workshops added themselves.
+      { to: '/admin/maintenance/trades', label: 'Maintenance trades', icon: Hammer },
       { to: '/admin/maintenance/listings', label: 'Service Catalog', icon: Wrench },
       { to: '/admin/maintenance/bookings', label: 'Work Orders', icon: ClipboardList },
       { to: '/admin/maintenance/workers', label: 'Worker Requests', icon: Users, workerCount: 'maintenance' },

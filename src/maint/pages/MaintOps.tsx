@@ -5,6 +5,7 @@ import {
   INSPECTION_TYPES, MAINT_CATEGORIES, catByKey, money, avatar,
   type MaintRequest, type WorkOrder, type Inspection, type CheckResult, type SchedItem,
 } from '../maintData'
+import { useMaintTrades, useShopTradeKeys } from '../../shared/maintTrades'
 import { PageWrap } from './_shared'
 import { Section, Modal, Counter, printDoc } from '../../ui'
 import { ProposeRescheduleModal, AwaitingRescheduleReply } from '../components/ProposeRescheduleModal'
@@ -253,7 +254,8 @@ const NEXT_STATUSES: Record<string, string[]> = {
 // ══════════ REQUESTS (§2) ══════════
 export function MaintRequests() { return <RequestsPage /> }
 function RequestsPage() {
-  const TABS = ['All', 'Pending', 'Approved', 'Scheduled', 'In progress', 'Completed'] as const
+  useMaintTrades() // re-render when the server's trade names arrive
+  const TABS =['All', 'Pending', 'Approved', 'Scheduled', 'In progress', 'Completed'] as const
   const [tab, setTab] = useState<typeof TABS[number]>('All')
   const [q, setQ] = useState('')
   const [requests, setRequests] = useState<MaintRequest[]>([])
@@ -654,6 +656,9 @@ function RequestFormModal({ open, onClose, onSave, editing, customers: known, sh
     if (open) setF(editing ? { customerId: '', customer: editing.customer, boat: editing.boat, boatLen: editing.boatLen, cat: editing.cat, priority: editing.priority, title: editing.sourceTitle ?? editing.title, desc: editing.sourceDesc ?? editing.desc, emergency: !!editing.emergency, serviceCategory: editing.serviceCategory ?? shopCategories[0] } : blank)
   }, [open, editing])
   const set = (k: keyof typeof f) => (v: any) => setF(s => ({ ...s, [k]: v }))
+  // The trades on the workshop's list (the old fixed list if it cannot load); an edited request keeps its own.
+  const tradeKeys = useShopTradeKeys(CAT_NAMES.map(c => c.key), editing?.cat)
+  React.useEffect(() => { if (open && !editing && tradeKeys.length && !tradeKeys.includes(f.cat)) setF(s => ({ ...s, cat: tradeKeys[0] })) }, [open, editing, tradeKeys.join('|')])
   const submit = () => {
     if ((!editing && !f.customerId) || !f.boat.trim() || !f.title.trim()) { maintToast('Select a customer, boat and issue title', 'warn'); return }
     const customer = customers.find(item => item.id === f.customerId)
@@ -685,7 +690,7 @@ function RequestFormModal({ open, onClose, onSave, editing, customers: known, sh
             </select></div>
         )}
         <div><label className="label">{translatePortalText("Service category")}</label>
-          <select className="input" value={f.cat} onChange={e => set('cat')(e.target.value)}>{CAT_NAMES.map(c => <option key={c.key} value={c.key}>{c.name}</option>)}</select></div>
+          <select className="input" value={f.cat} onChange={e => set('cat')(e.target.value)}>{tradeKeys.map(k => <option key={k} value={k}>{translatePortalText(catByKey(k).name)}</option>)}</select></div>
         <div><label className="label">{translatePortalText("Priority")}</label><select className="input" value={f.priority} onChange={e => set('priority')(e.target.value)}>{['Low', 'Medium', 'High', 'Critical'].map(p => <option key={p} value={p}>{translatePortalText(p)}</option>)}</select></div>
         <div className="sm:col-span-2"><label className="label">{translatePortalText("Issue title")}</label><input className="input" value={f.title} onChange={e => set('title')(e.target.value)} placeholder={translatePortalText("e.g. Port engine overheating")} /></div>
         <div className="sm:col-span-2"><label className="label">{translatePortalText("Description / customer notes")}</label><textarea className="input" rows={3} value={f.desc} onChange={e => set('desc')(e.target.value)} placeholder={translatePortalText("Describe the fault, symptoms, and any deadlines…")} /></div>
@@ -709,6 +714,7 @@ function RequestFormModal({ open, onClose, onSave, editing, customers: known, sh
 const WO_FLOW_KEYS = ['approved', 'scheduled', 'assigned', 'en_route', 'inspection', 'diagnosis', 'awaiting_approval', 'waiting_parts', 'in_progress', 'quality_check', 'completed', 'delivered']
 export function MaintWorkOrders() { return <WorkOrdersPage /> }
 function WorkOrdersPage() {
+  useMaintTrades() // re-render when the server's trade names arrive
   const { maintAccess } = useAuth()
   // Only the owner/admin see the full board and can create/reassign jobs —
   // there's no dispatcher upgrade tier. A technician-worker always sees only
@@ -1933,6 +1939,9 @@ function WorkOrderFormModal({ open, onClose, onSave, technicians }: { open: bool
   const [f, setF] = useState(blank)
   React.useEffect(() => { if (open) setF(blank) }, [open])
   const set = (k: keyof typeof f) => (v: any) => setF(s => ({ ...s, [k]: v }))
+  // The trades on the workshop's list (the old fixed list if it cannot load).
+  const tradeKeys = useShopTradeKeys(CAT_NAMES.map(c => c.key))
+  React.useEffect(() => { if (open && tradeKeys.length && !tradeKeys.includes(f.cat)) setF(s => ({ ...s, cat: tradeKeys[0] })) }, [open, tradeKeys.join('|')])
   // Roles offered follow the chosen technician — the pick sets the labour rate.
   const roleOptions = technicianRoleOptions(list.find(t => t.id === f.techId))
   const pickTech = (techId: string) => {
@@ -1949,7 +1958,7 @@ function WorkOrderFormModal({ open, onClose, onSave, technicians }: { open: bool
         <div><label className="label">{translatePortalText("Boat")}</label><input className="input" value={f.boat} onChange={e => set('boat')(e.target.value)} placeholder={translatePortalText("Boat name")} /></div>
         <div><label className="label">{translatePortalText("Customer")}</label><input className="input" value={f.customer} onChange={e => set('customer')(e.target.value)} placeholder={translatePortalText("Customer name")} /></div>
         <div className="sm:col-span-2"><label className="label">{translatePortalText("Job title")}</label><input className="input" value={f.title} onChange={e => set('title')(e.target.value)} placeholder={translatePortalText("e.g. Port engine cooling repair")} /></div>
-        <div><label className="label">{translatePortalText("Category")}</label><select className="input" value={f.cat} onChange={e => set('cat')(e.target.value)}>{CAT_NAMES.map(c => <option key={c.key} value={c.key}>{c.name}</option>)}</select></div>
+        <div><label className="label">{translatePortalText("Category")}</label><select className="input" value={f.cat} onChange={e => set('cat')(e.target.value)}>{tradeKeys.map(k => <option key={k} value={k}>{translatePortalText(catByKey(k).name)}</option>)}</select></div>
         <div><label className="label">{translatePortalText("Assign technician")}</label><select className="input" value={f.techId} onChange={e => pickTech(e.target.value)}><option value="">{translatePortalText("Assign later")}</option>{list.map(t => { const unapproved = t.approvalStatus === 'pending' || t.approvalStatus === 'rejected'; return <option key={t.id} value={t.id} disabled={unapproved}>{t.name}{t.approvalStatus === 'pending' ? translatePortalText(" (⏳ Awaiting Admin Approval)") : t.approvalStatus === 'rejected' ? translatePortalText(" (✕ Rejected)") : ''}</option> })}</select></div>
         {roleOptions.length > 0 && (
           <div>

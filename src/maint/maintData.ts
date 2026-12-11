@@ -6,6 +6,7 @@
 export { avatar, compactMoney, money } from '../format'
 import { fileUrl } from '../api'
 import { isPortalArabic, translatePortalText } from '../i18n/runtime'
+import { MAINT_TRADE_EMOJI, cachedMaintTrade, maintTradeName } from '../shared/maintTrades'
 
 // Grantable technician-worker permissions, labeled to match the sidebar item
 // they gate (MaintLayout.tsx's NAV) — shared by the sidebar's own filtering
@@ -135,8 +136,23 @@ export const MAINT_CATEGORY_KEYS: string[] = MAINT_CATEGORIES.map(c => c.key)
  * for ('fuel', 'safety', 'paint', 'cleaning', 'inspection', 'other') rendered
  * as the raw lowercase key.
  */
-export const catByKey = (k: string) => {
+export const catByKey = (k: string): ServiceCat => {
   if (!k) return SERVICE_CATS[0]
+  // The server's trade list first (admin-managed and workshops' own trades),
+  // named in the portal's language; the constants below are the fallback for
+  // before it loads or when it cannot.
+  const server = cachedMaintTrade(k.trim())
+  if (server) {
+    const legacy = MAINT_CATEGORIES.find(c => c.key === server.key)
+    return {
+      key: server.key,
+      name: maintTradeName(server),
+      short: maintTradeName(server, true),
+      icon: legacy?.icon ?? MAINT_TRADE_EMOJI[server.icon] ?? '🔧',
+      color: server.tint || legacy?.color || '#8b5cf6',
+      jobs: 0,
+    }
+  }
   const normalized = k.toLowerCase().trim()
   const found = SERVICE_CATS.find(c => c.key === normalized || c.name.toLowerCase() === normalized || c.key.includes(normalized) || normalized.includes(c.key))
   if (found) return found

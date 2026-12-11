@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { Plus, Pencil, Trash2, Tag, Users, Loader2 } from 'lucide-react'
 import { Modal } from '../../ui'
 import { money } from '../../format'
-import { MAINT_CATEGORIES, catByKey } from '../maintData'
+import { MAINT_CATEGORIES, catByKey, type ServiceCat } from '../maintData'
+import { loadShopTrades, useMaintTrades, useShopTradeOptions } from '../../shared/maintTrades'
 import { maintenancePortalApi, type MaintenanceRoleData } from '../../api'
 import { formatPortalNumber, localizedField, translatePortalTemplate, translatePortalText } from '../../i18n/runtime'
 import { maintToast } from '../maintUi'
@@ -35,6 +36,20 @@ export function RolesPanel({ onChanged }: { onChanged?: () => void }) {
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState({ name: '', category: 'engine', rate: '', keywords: '' })
 
+  // A role's trade must be one this workshop offers: the trades on its list
+  // (main and its own), named from the server. Falls back to the old fixed
+  // list when that list cannot be loaded. The role's current trade stays
+  // selectable while editing even if it has since left the list.
+  const shopTrades = useShopTradeOptions()
+  useMaintTrades()
+  const baseOptions: ServiceCat[] = shopTrades.failed || !shopTrades.payload
+    ? MAINT_CATEGORIES
+    : shopTrades.options.filter((t) => t.isActive).map((t) => catByKey(t.key))
+  const tradeOptions: ServiceCat[] = form.category && !baseOptions.some((c) => c.key === form.category)
+    ? [...baseOptions, catByKey(form.category)]
+    : baseOptions
+  const defaultTrade = () => baseOptions[0]?.key ?? 'engine'
+
   const load = useCallback(async () => {
     setLoading(true)
     try {
@@ -53,7 +68,7 @@ export function RolesPanel({ onChanged }: { onChanged?: () => void }) {
 
   const openNew = () => {
     setEditing(null)
-    setForm({ name: '', category: 'engine', rate: '', keywords: '' })
+    setForm({ name: '', category: defaultTrade(), rate: '', keywords: '' })
     setOpen(true)
   }
 
@@ -107,6 +122,9 @@ export function RolesPanel({ onChanged }: { onChanged?: () => void }) {
       }
       setOpen(false)
       await load()
+      // The server puts a role's trade on the workshop's list, and a newly
+      // staffed trade becomes visible to boaters: refresh the cached list.
+      void loadShopTrades(true).catch(() => undefined)
       // A technician's skills follow their roles, so the roster above may have
       // changed too.
       onChanged?.()
@@ -265,12 +283,17 @@ export function RolesPanel({ onChanged }: { onChanged?: () => void }) {
               value={form.category}
               onChange={(e) => setForm({ ...form, category: e.target.value })}
             >
-              {MAINT_CATEGORIES.map((c) => (
+              {tradeOptions.map((c) => (
                 <option key={c.key} value={c.key}>
                   {c.icon} {translatePortalText(c.name)}
                 </option>
               ))}
             </select>
+            {!shopTrades.failed && (
+              <p className="mt-1 text-[11px] text-slate-400">
+                {translatePortalText("Only the trades on your workshop's list. Add more under Workshop Profile → Service Specializations & Categories.")}
+              </p>
+            )}
             <p className="mt-1 text-[11px] text-slate-400">
               {translatePortalText("Which section of the app a customer browses this under. Changing it re-files everyone who holds\r\n              the trade.")}
             </p>

@@ -3462,6 +3462,81 @@ export const maintenanceCategoryApi = {
   remove: (key: string) => del<Ok<null>>(`/admin-portal/maintenance-categories/${encodeURIComponent(key)}`),
 }
 
+// ── Maintenance trades (Engine & Propulsion, Safety Equipment, … and workshops' own) ──
+/**
+ * A trade a workshop can offer. `provider` set means a workshop's own custom
+ * trade (its key starts with `c_`); unset means one of the admin's main trades.
+ * `icon` is an Ionicons base name from a fixed set; see `shared/maintTrades`.
+ */
+export interface MaintenanceTradeEntry {
+  key: string
+  nameEn: string; nameAr: string
+  shortEn?: string; shortAr?: string
+  icon: string
+  tint: string
+  sortOrder: number
+  isActive: boolean
+  builtIn: boolean
+  /** On every new workshop's list (main trades only). */
+  isDefault: boolean
+  provider: string | null
+  /** Deleted by the admin (or its workshop): off every list, kept so old records keep its name. */
+  archived?: boolean
+}
+export interface MaintenanceTradeUsage {
+  shops?: number; technicians: number; roles: number; requests: number; workOrders: number; menuItems: number; history: number
+}
+export interface AdminMaintenanceTrade extends MaintenanceTradeEntry { usage?: MaintenanceTradeUsage }
+export interface AdminCustomMaintenanceTrade extends MaintenanceTradeEntry { shopName: string; usage?: MaintenanceTradeUsage }
+/** A workshop's trade list, as the console edits it. */
+export interface ShopTradesPayload {
+  /** Keys on this workshop's list, in its order. */
+  offered: string[]
+  /** The workshop never edited its list, so it follows the admin's current defaults. */
+  usingDefaults: boolean
+  /** The admin's trades it can pick (plus any switched-off one it still lists). */
+  main: MaintenanceTradeEntry[]
+  /** Its own trades; inactive ones are archived. */
+  custom: MaintenanceTradeEntry[]
+  /** Keys an approved technician covers. A listed trade not in here is hidden from boaters. */
+  staffed: string[]
+}
+export type MaintenanceTradeInput = {
+  nameEn?: string; nameAr?: string; shortEn?: string; shortAr?: string
+  icon?: string; tint?: string; isActive?: boolean; isDefault?: boolean
+}
+
+export const maintenanceTradeApi = {
+  /**
+   * The admin's main trades, switched-off ones included. Public. Workshops'
+   * custom trades are not in the plain list: ask for them by `keys`
+   * (comma-separated, up to 100) or by `provider` (one workshop's own).
+   */
+  list: (params?: { keys?: string; provider?: string }) =>
+    get<Ok<{ trades: MaintenanceTradeEntry[] }>>('/maintenance-portal/trades', params),
+  // Workshop console
+  shop: () => get<Ok<ShopTradesPayload>>('/maintenance-portal/shop/trades'),
+  setShop: (keys: string[]) => put<Ok<ShopTradesPayload>>('/maintenance-portal/shop/trades', { keys }),
+  createCustom: (body: { nameEn?: string; nameAr?: string; icon?: string }) =>
+    post<Ok<ShopTradesPayload & { trade: MaintenanceTradeEntry }>>('/maintenance-portal/shop/trades/custom', body),
+  updateCustom: (key: string, body: { nameEn?: string; nameAr?: string; icon?: string }) =>
+    patch<Ok<ShopTradesPayload & { trade: MaintenanceTradeEntry }>>(`/maintenance-portal/shop/trades/custom/${encodeURIComponent(key)}`, body),
+  removeCustom: (key: string) =>
+    del<Ok<ShopTradesPayload & { archived: boolean }>>(`/maintenance-portal/shop/trades/custom/${encodeURIComponent(key)}`),
+  // Admin
+  adminList: () => get<Ok<{ trades: AdminMaintenanceTrade[] }>>('/admin-portal/maintenance-trades'),
+  adminListCustom: () => get<Ok<{ trades: AdminCustomMaintenanceTrade[] }>>('/admin-portal/maintenance-trades/custom'),
+  create: (body: MaintenanceTradeInput & { nameEn: string }) =>
+    post<Ok<{ trade: MaintenanceTradeEntry }>>('/admin-portal/maintenance-trades', body),
+  update: (key: string, body: MaintenanceTradeInput) =>
+    patch<Ok<{ trade: MaintenanceTradeEntry }>>(`/admin-portal/maintenance-trades/${encodeURIComponent(key)}`, body),
+  reorder: (keys: string[]) => post<Ok<{ trades: MaintenanceTradeEntry[] }>>('/admin-portal/maintenance-trades/reorder', { keys }),
+  promote: (key: string) => post<Ok<{ trade: MaintenanceTradeEntry }>>(`/admin-portal/maintenance-trades/${encodeURIComponent(key)}/promote`, {}),
+  /** `archived`: kept in the Archived tab because records use it (or it is built in); false: removed outright. */
+  remove: (key: string) => del<Ok<{ deleted: string; archived: boolean }>>(`/admin-portal/maintenance-trades/${encodeURIComponent(key)}`),
+  restore: (key: string) => post<Ok<{ trade: MaintenanceTradeEntry }>>(`/admin-portal/maintenance-trades/${encodeURIComponent(key)}/restore`, {}),
+}
+
 export const maintenanceShopApi = {
   mine: () => get<Ok<{ shop: ApiMaintenanceShop; completeness?: any }>>('/maintenance-portal/shop'),
   update: (patchBody: Partial<ApiMaintenanceShop>) => patch<Ok<{ shop: ApiMaintenanceShop; completeness?: any }>>('/maintenance-portal/shop', patchBody),

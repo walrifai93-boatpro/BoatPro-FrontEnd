@@ -21,6 +21,7 @@ import { LanguageToggle } from '../i18n/LanguageToggle'
 import { isPortalArabic, localizedField, translatePortalTemplate, translatePortalText, formatPortalDate, formatPortalTime, formatPortalNumber } from '../i18n/runtime'
 import { maintToast } from './maintUi'
 import { localizeMaintenanceNotification } from './maintNotificationI18n'
+import { loadMaintTrades, loadShopTrades } from '../shared/maintTrades'
 
 /** Notification `type` → icon/tone — mirrors the mapping used on the full Notifications page. */
 const NOTIF_ICON: Record<string, string> = {
@@ -345,6 +346,13 @@ function Clock() {
 }
 
 export default function MaintLayout() {
+  // Fetch the trade list once for the whole console, so trade names resolve
+  // from the server on every page (see shared/maintTrades): the admin's main
+  // list, plus this workshop's own trades, which only its /shop/trades has.
+  useEffect(() => {
+    void loadMaintTrades()
+    void loadShopTrades().catch(() => undefined)
+  }, [])
   const [side, setSide] = useState(false)
   const [desktopSide, setDesktopSide] = useState(true)
   const [notif, setNotif] = useState(false)

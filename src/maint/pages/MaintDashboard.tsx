@@ -4,6 +4,7 @@ import { motion } from 'framer-motion'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell } from 'recharts'
 import { Wrench, Hourglass, CalendarClock, Loader, PackageX, CheckCircle2, AlertTriangle, Clock4, ArrowRight, Star, DollarSign } from 'lucide-react'
 import { MAINT_CATEGORIES, catByKey, compactMoney, shopCoverPhotos } from '../maintData'
+import { useMaintTrades } from '../../shared/maintTrades'
 import { StatCard, Section, CoverPhoto, Counter } from '../../ui'
 import { maintToast, MBadge, HealthRing, JobProgress } from '../maintUi'
 import { maintenancePortalApi, maintenanceShopApi, monetizationApi, type ApiMaintenanceShop, type MaintenanceOverview } from '../../api'
@@ -35,6 +36,7 @@ const greetingNow = () => {
 }
 
 export default function MaintDashboard() {
+  useMaintTrades() // re-render when the server's trade names arrive
   const nav = useNavigate()
   const { user } = useAuth()
   const [overview, setOverview] = useState<MaintenanceOverview | null>(null)

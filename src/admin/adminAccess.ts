@@ -57,6 +57,8 @@ export const ADMIN_ROUTE_ACCESS: Record<string, Rule> = {
   '/admin/boat/featured-listings': view('featured'),
   // The shape of what the vertical lists, so it rides on its listings grant.
   '/admin/maintenance/categories': view('maintenance.listings'),
+  // Same grant as the categories: the server gates /admin-portal/maintenance-trades on it.
+  '/admin/maintenance/trades': view('maintenance.listings'),
   ...Object.fromEntries(ADMIN_VERTICALS.flatMap(v =>
     Object.entries(VERTICAL_PAGES).map(([slug, page]) => [`/admin/${v}/${slug}`, view(`${v}.${page}`)]))),
 }

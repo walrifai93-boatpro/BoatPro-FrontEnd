@@ -11,6 +11,7 @@ import { SnapshotCard, insightTabs, type Kpi } from '../../shared/reports/snapsh
 import { BarList, ColumnChart, TrendChart, formatValue, toDisplayMoney, type TrendRow } from '../../shared/reports/viz'
 import { Counter, download, toast, toCSV } from '../../ui'
 import { catByKey } from '../maintData'
+import { useMaintTrades } from '../../shared/maintTrades'
 
 /**
  * The maintenance "At a glance" panel.
@@ -36,6 +37,7 @@ const startOfWindow = (months: number) => {
 }
 
 export function MaintReportsSnapshot() {
+  useMaintTrades() // re-render when the server's trade names arrive
   const { currency } = useCurrency()
   const [period, setPeriod] = React.useState<string>('12m')
   const months = PERIODS.find(p => p.key === period)!.months

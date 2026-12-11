@@ -30,6 +30,8 @@ import { useBilingualPair } from '../../hooks/useBilingualPair'
 import {
   MaintCategoryBadge, MaintCategoryFieldsEditor, MaintCategoryIcon, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories,
 } from '../../shared/maintCategories'
+import { MaintTradeIcon, maintTradeName } from '../../shared/maintTrades'
+import { ShopTradesEditor, useShopTradesEditor } from '../components/ShopTradesEditor'
 import { BankDetailsFields } from '../../components/BankDetailsFields'
 import {
   EMPTY_BANK_DETAILS,
@@ -677,9 +679,10 @@ function WorkshopPage() {
   const maintCategories = useMaintCategories()
   const [saving, setSaving] = useState(false)
 
-  // Specialty Categories State
+  // Trades on this workshop's list (server-managed), and the older free-text
+  // specialisations, which are only shown now.
+  const tradesEd = useShopTradesEditor()
   const [selectedCats, setSelectedCats] = useState<string[]>([])
-  const [customCatInput, setCustomCatInput] = useState('')
 
   // Operating Hours State
   const [hoursForm, setHoursForm] = useState({
@@ -893,36 +896,6 @@ function WorkshopPage() {
     }
   }
 
-  const toggleCategory = (cat: string) => {
-    setSelectedCats(prev =>
-      prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
-    )
-  }
-
-  const addCustomCategory = () => {
-    const trimmed = customCatInput.trim()
-    if (!trimmed) return
-    if (!selectedCats.includes(trimmed)) {
-      setSelectedCats(prev => [...prev, trimmed])
-    }
-    setCustomCatInput('')
-  }
-
-  const saveCategories = async () => {
-    setSaving(true)
-    try {
-      await maintenanceShopApi.update({ serviceCategories: selectedCats })
-      await reloadShop()
-      window.dispatchEvent(new CustomEvent('boatpro-shop-updated'))
-      setCategoriesOpen(false)
-      maintToast('Specializations and service categories saved', 'success')
-    } catch (e) {
-      maintToast(e instanceof Error ? e.message : 'Could not save categories', 'warn')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   const toggleWorkingDay = (dayId: number) => {
     setHoursForm(f => ({
       ...f,
@@ -1092,30 +1065,57 @@ function WorkshopPage() {
         <div id="section-categories" className="transition-all duration-500 rounded-2xl">
           <Section
             title={translatePortalText("Service Specializations & Categories")}
-            sub={`${selectedCats.length} active service capabilities`}
+            sub={tradesEd.payload
+              ? translatePortalTemplate('{{count}} trades on your list', { count: formatPortalNumber(tradesEd.saved.length) })
+              : translatePortalText('The trades boaters find you by')}
             actions={
               <button id="categories" className="btn-maint !py-1.5 !px-3 text-xs" onClick={() => setCategoriesOpen(true)}>
                 <Edit3 size={12} /> {translatePortalText("Manage")}
               </button>
             }
           >
-            {selectedCats.length === 0 ? (
+            {tradesEd.loading && !tradesEd.payload ? (
+              <ListRowSkeleton count={2} />
+            ) : tradesEd.saved.length === 0 ? (
               <div className="rounded-xl border border-dashed border-amber-300/80 bg-amber-50/50 dark:bg-amber-950/20 p-4 text-center">
-                <p className="text-xs font-bold text-amber-900 dark:text-amber-200">{translatePortalText("No specialties selected yet")}</p>
+                <p className="text-xs font-bold text-amber-900 dark:text-amber-200">{translatePortalText(tradesEd.error ? 'Could not load your trades' : 'No trades on your list yet')}</p>
                 <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 mt-0.5">
-                  {translatePortalText("Select repair categories (e.g. Inboard/Outboard Engines, Marine Electronics, Hull & Gelcoat) to enhance boater search matching.")}
+                  {translatePortalText("Switch on the trades you do (engines, electronics, hull…) so boaters searching for them find your workshop.")}
                 </p>
                 <button onClick={() => setCategoriesOpen(true)} className="btn-maint mt-2 !py-1 !px-3 text-xs">
                   {translatePortalText("+ Select Categories")}
                 </button>
               </div>
             ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {selectedCats.map(cat => (
-                    <span key={cat} className="inline-flex items-center gap-1.5 rounded-xl bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800/60 px-2.5 py-1 text-xs font-bold text-violet-800 dark:text-violet-200">
-                    <Wrench size={11} className="text-violet-600" /> {translatePortalText(cat)}
-                  </span>
-                ))}
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {tradesEd.saved.map(t => (
+                    <span key={t.key} className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold"
+                      style={{ backgroundColor: `${t.tint}14`, borderColor: `${t.tint}40`, color: t.tint }}
+                      title={tradesEd.payload?.staffed.includes(t.key) ? undefined : translatePortalText('No technician yet — assign one when a request comes in')}>
+                      <MaintTradeIcon icon={t.icon} size={12} /> <bdi>{maintTradeName(t)}</bdi>
+                      {!tradesEd.payload?.staffed.includes(t.key) && <AlertCircle size={11} className="text-amber-500" />}
+                    </span>
+                  ))}
+                </div>
+                {tradesEd.saved.some(t => !tradesEd.payload?.staffed.includes(t.key)) && (
+                  <p className="flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                    <AlertCircle size={11} /> {translatePortalText('Trades marked like this have no technician yet. Boaters can still request them — assign a technician when you accept the job.')}
+                  </p>
+                )}
+              </div>
+            )}
+            {/* Free-text specialisations saved before trades existed: shown, no longer edited. */}
+            {selectedCats.length > 0 && (
+              <div className="mt-3 border-t border-slate-100 pt-2 dark:border-slate-800">
+                <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Older specialisations")}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedCats.map(cat => (
+                    <span key={cat} className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                      <Wrench size={10} /> {MAINT_CATEGORIES.some(c => c.key === cat) ? translatePortalText(catByKey(cat).name) : translatePortalText(cat)}
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
           </Section>
@@ -1407,59 +1407,29 @@ function WorkshopPage() {
       </Modal>
 
       {/* Specializations & Categories Modal */}
-      <Modal open={categoriesOpen} onClose={() => setCategoriesOpen(false)} title={translatePortalText("🔧 Service Specializations & Categories")} wide>
+      <Modal open={categoriesOpen} onClose={() => { tradesEd.reset(); setCategoriesOpen(false) }} title={translatePortalText("🔧 Service Specializations & Categories")} wide>
         <div className="space-y-4 text-sm max-h-[75vh] overflow-y-auto pe-1">
-          <p className="text-xs text-slate-500">
-            {translatePortalText("Select the specialized service categories and brand capabilities your workshop handles. These appear on search filters for boaters.")}
-          </p>
+          <ShopTradesEditor
+            ed={tradesEd}
+            onCancel={() => setCategoriesOpen(false)}
+            onSaved={() => { setCategoriesOpen(false); window.dispatchEvent(new CustomEvent('boatpro-shop-updated')) }}
+          />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {ALL_MARINE_SPECIALTIES.map(cat => {
-              const active = selectedCats.includes(cat)
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => toggleCategory(cat)}
-                  className={`flex items-center justify-between p-3 rounded-xl border text-left text-xs font-bold transition ${
-                    active
-                      ? 'border-violet-500 bg-violet-50/80 dark:bg-violet-950/40 text-violet-900 dark:text-violet-200'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-violet-300'
-                  }`}
-                >
-                  <span>{translatePortalText(cat)}</span>
-                  <span className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-black ${
-                    active ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-400'
-                  }`}>
-                    {active ? '✓' : '+'}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="border-t border-slate-100 dark:border-slate-800 pt-3">
-            <label className="label font-bold text-xs">{translatePortalText("Add Custom Specialization")}</label>
-            <div className="flex gap-2">
-              <input
-                className="input text-xs"
-                placeholder={translatePortalText("e.g. Seakeeper Gyro Stabilizers, Carbon Fiber Refit")}
-                value={customCatInput}
-                onChange={e => setCustomCatInput(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && addCustomCategory()}
-              />
-              <button type="button" onClick={addCustomCategory} className="btn-ghost shrink-0 text-xs font-bold">
-                {translatePortalText("+ Add")}
-              </button>
+          {/* Free-text specialisations from before trades existed. Read-only: pick the matching trades above instead. */}
+          {selectedCats.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-900/40">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{translatePortalText("Older specialisations")}</p>
+              <p className="mb-1.5 text-[11px] text-slate-400">{translatePortalText("Saved before trades existed. Boaters no longer search by these — switch on the matching trades above.")}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {selectedCats.map(cat => (
+                  <div key={cat} className="flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-500 dark:bg-slate-900 dark:text-slate-400">
+                    <Wrench size={11} className="shrink-0" />
+                    {MAINT_CATEGORIES.some(c => c.key === cat) ? <span>{translatePortalText(catByKey(cat).name)}</span> : <span>{translatePortalText(cat)}</span>}
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <button className="btn-ghost text-xs" onClick={() => setCategoriesOpen(false)}>{translatePortalText("Cancel")}</button>
-            <button onClick={saveCategories} disabled={saving} className="btn-maint text-xs flex items-center gap-1.5 disabled:opacity-60">
-              <Save size={14} /> {saving ? translatePortalText("Saving…") : translatePortalTemplate('Save {{count}} Categories', { count: selectedCats.length })}
-            </button>
-          </div>
+          )}
         </div>
       </Modal>
 
@@ -1773,10 +1743,11 @@ function SettingsPage() {
   const [flags, setFlags] = useState({ email: true, sms: true, push: true, autoAssign: true, predictive: true, emergency: true })
   const setFlag = (k: keyof typeof flags) => (v: boolean) => setFlags(s => ({ ...s, [k]: v }))
 
-  // Categories
+  // Trades (server-managed, saved by their own button) and the older free-text
+  // specialisations, kept as they are and only shown.
+  const tradesEd = useShopTradesEditor()
   const [selectedCats, setSelectedCats] = useState<string[]>([])
   const [addCatOpen, setAddCatOpen] = useState(false)
-  const [newCat, setNewCat] = useState('')
 
   // Working Hours & Rates
   const [hoursState, setHoursState] = useState({
@@ -1906,21 +1877,6 @@ function SettingsPage() {
     window.addEventListener('boatpro-focus-field', handler)
     return () => window.removeEventListener('boatpro-focus-field', handler)
   }, [focusTarget])
-
-  const toggleCategory = (cat: string) => {
-    setSelectedCats(prev =>
-      prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
-    )
-  }
-
-  const addCategory = () => {
-    if (!newCat.trim()) return
-    if (!selectedCats.includes(newCat.trim())) {
-      setSelectedCats(cs => [...cs, newCat.trim()])
-    }
-    setNewCat('')
-    setAddCatOpen(false)
-  }
 
   const toggleWorkingDay = (dayId: number) => {
     setHoursState(f => ({
@@ -2058,41 +2014,19 @@ function SettingsPage() {
             }
           >
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {ALL_MARINE_SPECIALTIES.map(cat => {
-                  const active = selectedCats.includes(cat)
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => toggleCategory(cat)}
-                      className={`flex items-center justify-between p-2.5 rounded-xl border text-left text-xs font-bold transition ${
-                        active
-                          ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/40 text-violet-900 dark:text-violet-200'
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-violet-300'
-                      }`}
-                    >
-                      <span className="truncate">{translatePortalText(cat)}</span>
-                      <span className={`h-4 w-4 rounded-full flex items-center justify-center text-[9px] font-black ${
-                        active ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-400'
-                      }`}>
-                        {active ? '✓' : '+'}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
+              {/* Saved on its own button: these are the trades boaters search by, not part of "Save changes" above. */}
+              <ShopTradesEditor ed={tradesEd} compact addOpen={addCatOpen} onAddOpenChange={setAddCatOpen} />
 
-              {selectedCats.filter(c => !ALL_MARINE_SPECIALTIES.includes(c)).length > 0 && (
+              {/* Free-text specialisations from before trades existed: shown, no longer edited. */}
+              {selectedCats.length > 0 && (
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">{translatePortalText("Custom Categories")}</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {selectedCats.filter(c => !ALL_MARINE_SPECIALTIES.includes(c)).map(cat => (
-                      <span key={cat} className="inline-flex items-center gap-1 rounded-lg bg-violet-100 dark:bg-violet-950 text-violet-800 dark:text-violet-200 px-2 py-0.5 text-xs font-bold">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">{translatePortalText("Older specialisations")}</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {selectedCats.map(cat => (
+                      <div key={cat} className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 px-2 py-1 text-xs font-semibold">
                         {/* Stored trade keys ("engine", "hvac") read as their trade's name, not as raw keys. */}
-                        {MAINT_CATEGORIES.some(c => c.key === cat) ? translatePortalText(catByKey(cat).name) : cat}
-                        <button type="button" onClick={() => toggleCategory(cat)} className="hover:text-rose-500 ms-1">×</button>
-                      </span>
+                        {MAINT_CATEGORIES.some(c => c.key === cat) ? <span className="truncate">{translatePortalText(catByKey(cat).name)}</span> : <span className="truncate">{translatePortalText(cat)}</span>}
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -2271,23 +2205,6 @@ function SettingsPage() {
         </Section>
       </div>
 
-      <Modal open={addCatOpen} onClose={() => setAddCatOpen(false)} title={translatePortalText("➕ Add Custom Service Category")}>
-        <div className="space-y-3">
-          <div>
-            <label className="label font-bold text-xs">{translatePortalText("Category Name")}</label>
-            <input
-              className="input"
-              value={newCat}
-              onChange={e => setNewCat(e.target.value)}
-              placeholder={translatePortalText("e.g. Watermaker Systems, Bow Thrusters")}
-              autoFocus
-            />
-          </div>
-          <button onClick={addCategory} className="btn-maint w-full !justify-center">
-            {translatePortalText("Add Category")}
-          </button>
-        </div>
-      </Modal>
     </PageWrap>
   )
 }

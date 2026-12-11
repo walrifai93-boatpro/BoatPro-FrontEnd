@@ -4,6 +4,7 @@ import { motion } from 'framer-motion'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { ShieldCheck, History, Ship, Plus, Download } from 'lucide-react'
 import { catByKey, money, MAINT_CATEGORIES } from '../maintData'
+import { useMaintTrades, useShopTradeKeys } from '../../shared/maintTrades'
 import { PageWrap, ChartTip } from './_shared'
 import { Section, Modal, Counter, printDoc, download, toCSV, EmptyState } from '../../ui'
 import { maintToast, MaintHeader, MBadge, HealthRing, MaintViewToggle } from '../maintUi'
@@ -171,6 +172,7 @@ function WarrantyClaimModal({ open, onClose, onSave, busy }: { open: boolean; on
 // ══════════ HISTORY & HEALTH (§19, §20) ══════════
 export function MaintHistory() { return <HistoryPage /> }
 function HistoryPage() {
+  useMaintTrades() // re-render when the server's trade names arrive
   const [historyEntries, setHistoryEntries] = useState<MaintenanceServiceHistoryEntry[]>([])
   const [entry, setEntry] = useState<MaintenanceServiceHistoryEntry | null>(null)
   const [selectedBoat, setSelectedBoat] = useState('')
@@ -319,6 +321,9 @@ function LogServiceModal({ open, onClose, onSave, busy }: { open: boolean; onClo
   const blank = { boatName: '', title: '', category: 'engine', cost: '', parts: '' }
   const [f, setF] = useState(blank)
   React.useEffect(() => { if (open) setF(blank) }, [open])
+  // The trades on the workshop's list (the old fixed list if it cannot load).
+  const tradeKeys = useShopTradeKeys(MAINTENANCE_CATEGORY_KEYS)
+  React.useEffect(() => { if (open && tradeKeys.length && !tradeKeys.includes(f.category)) setF(s => ({ ...s, category: tradeKeys[0] })) }, [open, tradeKeys.join('|')])
   const set = (k: keyof typeof f) => (v: any) => setF(s => ({ ...s, [k]: v }))
   const submit = () => {
     if (!f.boatName.trim() || !f.title.trim()) { maintToast('Fill boat and work performed', 'warn'); return }
@@ -332,7 +337,7 @@ function LogServiceModal({ open, onClose, onSave, busy }: { open: boolean; onClo
         <div className="grid grid-cols-2 gap-3">
           <div><label className="label">{translatePortalText("Category")}</label>
             <select className="input" value={f.category} onChange={e => set('category')(e.target.value)}>
-              {MAINTENANCE_CATEGORY_KEYS.map(k => <option key={k} value={k}>{categoryLabel(k)}</option>)}
+              {tradeKeys.map(k => <option key={k} value={k}>{categoryLabel(k)}</option>)}
             </select>
           </div>
           <div><label className="label">{translatePortalText("Cost")}</label><input className="input" type="number" min={0} step="0.01" value={f.cost} onChange={e => set('cost')(e.target.value)} placeholder={translatePortalText("0.00")} /></div>

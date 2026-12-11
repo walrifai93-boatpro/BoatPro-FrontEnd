@@ -37,6 +37,7 @@ import { PLAIN_SHARED_ARABIC_MESSAGES } from './plainSharedMessages'
 import { PLAIN_BOAT_FUEL_ARABIC_MESSAGES } from './plainBoatFuelMessages'
 import { PLAIN_MAINT_ARABIC_MESSAGES } from './plainMaintMessages'
 import { MAINT_CATEGORY_ARABIC_MESSAGES } from './maintCategoryMessages'
+import { MAINT_TRADE_ARABIC_MESSAGES } from './maintTradeMessages'
 import { TRAINING_ARABIC_MESSAGES } from './trainingMessages'
 import { GAP_PORTAL_5_ARABIC_MESSAGES } from './gapPortal5Messages'
 import { GAP_PORTAL_6_ARABIC_MESSAGES } from './gapPortal6Messages'
@@ -277,6 +278,7 @@ addMessages(PLAIN_SHARED_ARABIC_MESSAGES, false)
 addMessages(PLAIN_BOAT_FUEL_ARABIC_MESSAGES, false)
 addMessages(PLAIN_MAINT_ARABIC_MESSAGES, false)
 addMessages(MAINT_CATEGORY_ARABIC_MESSAGES, false)
+addMessages(MAINT_TRADE_ARABIC_MESSAGES, false)
 addMessages(TRAINING_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_5_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_6_ARABIC_MESSAGES, false)

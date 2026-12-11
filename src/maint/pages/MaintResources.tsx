@@ -15,6 +15,7 @@ import {
   type MaintenanceCategory, type MaintenanceMenuKind,
 } from '../../api'
 import { MaintCategoryIcon, maintCategoryName, maintCategoryOf, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
+import { useMaintTrades, useShopTradeOptions } from '../../shared/maintTrades'
 import { avatar } from '../../format'
 import { useAuth } from '../../auth'
 import { useLimitAwareAction, usePackageUsage, UsageMeter } from '../../shared/packageLimit'
@@ -121,6 +122,8 @@ function rateSummary(t?: MaintenanceTechnician): string {
 // ══════════ TECHNICIANS & LABOR (§9, §13) ══════════
 export function MaintTechnicians() { return <TechniciansPage /> }
 function TechniciansPage() {
+  // Re-render when the server's trade list arrives, so skill names resolve from it.
+  useMaintTrades()
   const location = useLocation()
   const { maintAccess } = useAuth()
   const [techs, setTechs] = useState<Technician[]>([])
@@ -1201,6 +1204,7 @@ export function MaintParts({ defaultTab }: { defaultTab?: 'Parts' | 'Tools' | 'S
 }
 interface PO { id: string; partName: string; qty: number; supplier: string; status: 'Ordered' | 'Received' }
 function PartsPage({ defaultTab }: { defaultTab?: 'Parts' | 'Tools' | 'Suppliers' | 'Services' }) {
+  useMaintTrades() // re-render when the server's trade names arrive
   const location = useLocation()
   const [tab, setTab] = useState<'Parts' | 'Tools' | 'Suppliers' | 'Services'>(() => defaultTab || (location.pathname.includes('/services') ? 'Services' : 'Parts'))
   const [scan, setScan] = useState(false)
@@ -1920,9 +1924,19 @@ function AddServiceModal({ open, onClose, onSave, busy, kind: initialKind, categ
   open: boolean; onClose: () => void; onSave: (b: NewMenuItem) => void; busy: boolean
   kind: MaintenanceMenuKind; category: MaintenanceCategory
 }) {
-  const blank = { name: '', kind: initialKind, category: 'engine', priceFrom: '', turnaroundLabel: '', description: '' }
+  // The trades on this workshop's list (server-managed); the old fixed list
+  // when that cannot be loaded.
+  const shopTrades = useShopTradeOptions()
+  const tradeKeys = shopTrades.failed || !shopTrades.payload
+    ? SERVICE_CATEGORY_KEYS
+    : shopTrades.options.filter(t => t.isActive).map(t => t.key)
+  const blank = { name: '', kind: initialKind, category: tradeKeys[0] ?? 'engine', priceFrom: '', turnaroundLabel: '', description: '' }
   const [f, setF] = useState(blank)
   useEffect(() => { if (open) setF(blank) }, [open, initialKind])
+  // The list can arrive after the modal opened: keep the choice on a trade the shop offers.
+  useEffect(() => {
+    if (tradeKeys.length && !tradeKeys.includes(f.category)) setF(s => ({ ...s, category: tradeKeys[0] }))
+  }, [tradeKeys.join('|')])
   const set = (k: keyof typeof f) => (v: string) => setF(s => ({ ...s, [k]: v }))
   // A trade only means something in a category that has trades; a ramp's
   // packages are not filed under one.
@@ -1960,7 +1974,7 @@ function AddServiceModal({ open, onClose, onSave, busy, kind: initialKind, categ
           {usesTrades && (
             <div><label className="label">{translatePortalText("Category")}</label>
               <select className="input" value={f.category} onChange={e => set('category')(e.target.value)}>
-                {SERVICE_CATEGORY_KEYS.map(k => <option key={k} value={k}>{serviceCategoryLabel(k)}</option>)}
+                {tradeKeys.map(k => <option key={k} value={k}>{serviceCategoryLabel(k)}</option>)}
               </select>
             </div>
           )}
