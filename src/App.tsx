@@ -12,11 +12,25 @@ import { LoadingOverlay } from './async'
 import { BrowserPushPrompt } from './shared/BrowserPushPrompt'
 import { LanguageToggle } from './i18n/LanguageToggle'
 import { translatePortalText } from './i18n/runtime'
+import { holdBootSplash } from './bootSplash'
 
 function RouteLoading() {
+  // On the first visit the opening screen (index.html) covers this until the
+  // section has loaded; afterwards it is the in-app spinner.
+  React.useLayoutEffect(() => holdBootSplash(), [])
   return <div className="grid min-h-[40vh] place-items-center" role="status" aria-label={translatePortalText('Loading section')}>
     <span className="h-8 w-8 animate-spin rounded-full border-2 border-ocean-200 border-t-ocean-600" />
   </div>
+}
+
+/** Restoring the session on a refresh: also covered by the opening screen on a first visit. */
+function SessionLoading() {
+  React.useLayoutEffect(() => holdBootSplash(), [])
+  return (
+    <div className="grid min-h-screen place-items-center bg-sand">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-ocean-200 border-t-ocean-600" />
+    </div>
+  )
 }
 
 // The app used to import every screen up front. That made even the sign-in page
@@ -150,11 +164,7 @@ function RequireRole({ role, children }: { role: PortalRole; children: React.Rea
   // Wait for session restore before deciding — avoids flashing /login for an
   // already-authenticated user on a hard refresh.
   if (status === 'loading') {
-    return (
-      <div className="grid min-h-screen place-items-center bg-sand">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-ocean-200 border-t-ocean-600" />
-      </div>
-    )
+    return <SessionLoading />
   }
 
   // Not signed in.
@@ -233,11 +243,7 @@ function RequireAuthed({ children }: { children: React.ReactNode }) {
   const status = auth?.status ?? 'loading'
   const user = auth?.user ?? null
   if (status === 'loading') {
-    return (
-      <div className="grid min-h-screen place-items-center bg-sand">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-ocean-200 border-t-ocean-600" />
-      </div>
-    )
+    return <SessionLoading />
   }
   if (status !== 'authed' || !user) return <Navigate to="/login" replace />
   return <>{children}</>
@@ -249,11 +255,7 @@ function CatchAllRedirect() {
   const user = auth?.user ?? null
 
   if (status === 'loading') {
-    return (
-      <div className="grid min-h-screen place-items-center bg-sand">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-ocean-200 border-t-ocean-600" />
-      </div>
-    )
+    return <SessionLoading />
   }
 
   if (status === 'authed' && user) {

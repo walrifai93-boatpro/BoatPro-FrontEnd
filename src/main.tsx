@@ -4,6 +4,7 @@ import App from './App'
 import './index.css'
 import { applyTheme, getTheme } from './theme'
 import { bootstrapPortalLanguage, getPortalLanguage } from './i18n/runtime'
+import { releaseBootSplash } from './bootSplash'
 
 applyTheme(getTheme())
 
@@ -18,8 +19,19 @@ if (getPortalLanguage() === 'ar') {
   )
 }
 
+/**
+ * Lets the opening screen (bootSplash.ts) go once the app's first render has
+ * committed; it fades as soon as no section is still loading. An effect rather
+ * than requestAnimationFrame, which a browser skips in a background tab.
+ */
+function BootSplashRelease() {
+  React.useEffect(() => releaseBootSplash(), [])
+  return null
+}
+
 void languageReady.then(() => root.render(
   <React.StrictMode>
     <App />
+    <BootSplashRelease />
   </React.StrictMode>,
 ))

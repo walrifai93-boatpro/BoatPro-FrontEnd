@@ -5,15 +5,121 @@
     <meta name="google" content="notranslate" />
     <link rel="icon" type="image/png" href="favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f6f8fb" />
     <title>BoatPro — Provider Console</title>
+    <!-- The opening screen's logo, fetched before anything else. -->
+    <link rel="preload" as="image" href="splash-logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300..800;1,300..800&family=Sora:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      // Theme and language before the first paint, so the opening screen (and
+      // the app after it) starts in the right colours and direction.
+      try {
+        if (localStorage.getItem('bp-theme') === 'dark') document.documentElement.classList.add('dark')
+        var lang = localStorage.getItem('boatpro.portal.language') ||
+          ((navigator.language || '').toLowerCase().indexOf('ar') === 0 ? 'ar' : 'en')
+        if (lang === 'ar') document.documentElement.setAttribute('data-boot-lang', 'ar')
+      } catch (e) {}
+    </script>
+    <style>
+      /*
+       * Opening screen. Plain HTML/CSS so it paints at once, before the app's
+       * code has downloaded; src/bootSplash.ts fades it out when the first
+       * screen is ready.
+       */
+      #boot-splash {
+        position: fixed; inset: 0; z-index: 2147483000;
+        display: grid; place-items: center; overflow: hidden;
+        background:
+          radial-gradient(900px 520px at 12% 8%, #d4f3f9 0%, rgba(212, 243, 249, 0) 60%),
+          radial-gradient(760px 520px at 92% 96%, #e3ecfb 0%, rgba(227, 236, 251, 0) 60%),
+          #f6f8fb;
+        font-family: 'Sora', system-ui, -apple-system, 'Segoe UI', sans-serif;
+        color: #081e38;
+        transition: opacity .45s ease, visibility .45s ease;
+      }
+      html.dark #boot-splash {
+        background:
+          radial-gradient(900px 520px at 12% 8%, rgba(27, 155, 191, .28) 0%, rgba(27, 155, 191, 0) 60%),
+          radial-gradient(760px 520px at 92% 96%, rgba(25, 125, 161, .22) 0%, rgba(25, 125, 161, 0) 60%),
+          #04142a;
+        color: #fff;
+      }
+      #boot-splash.bs-hide { opacity: 0; visibility: hidden; }
+      #boot-splash .bs-center { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 24px; }
+      #boot-splash .bs-mark { position: relative; width: 132px; height: 132px; display: grid; place-items: center; }
+      #boot-splash .bs-disc {
+        position: relative; z-index: 1; width: 132px; height: 132px; border-radius: 50%;
+        background: #fff; display: grid; place-items: center;
+        box-shadow: 0 18px 44px -14px rgba(8, 30, 56, .28), 0 0 0 1px rgba(8, 30, 56, .05);
+        animation: bs-float 3.2s ease-in-out infinite;
+      }
+      #boot-splash .bs-disc img { width: 104px; height: 104px; object-fit: contain; }
+      #boot-splash .bs-ring {
+        position: absolute; inset: 0; border-radius: 50%;
+        border: 2px solid rgba(55, 184, 217, .55);
+        animation: bs-ripple 2.4s ease-out infinite;
+      }
+      #boot-splash .bs-ring.bs-late { animation-delay: 1.2s; }
+      #boot-splash .bs-name { margin-top: 26px; font-size: 26px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+      #boot-splash .bs-name span { color: #197da1; }
+      html.dark #boot-splash .bs-name span { color: #76d4ea; }
+      #boot-splash .bs-tag {
+        margin-top: 8px; font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+        font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: #64748b;
+      }
+      html.dark #boot-splash .bs-tag { color: rgba(255, 255, 255, .6); }
+      #boot-splash .bs-ar { display: none; }
+      html[data-boot-lang='ar'] #boot-splash .bs-en { display: none; }
+      html[data-boot-lang='ar'] #boot-splash .bs-ar { display: inline; letter-spacing: 0; text-transform: none; font-size: 13px; }
+      #boot-splash .bs-bar {
+        position: relative; margin-top: 26px; width: 168px; height: 4px; border-radius: 999px; overflow: hidden;
+        background: rgba(25, 125, 161, .14);
+      }
+      html.dark #boot-splash .bs-bar { background: rgba(255, 255, 255, .12); }
+      #boot-splash .bs-bar i {
+        position: absolute; top: 0; bottom: 0; width: 42%; border-radius: 999px;
+        background: linear-gradient(90deg, #37b8d9, #197da1);
+        animation: bs-slide 1.25s ease-in-out infinite;
+      }
+      #boot-splash .bs-wave {
+        position: absolute; left: 0; right: 0; bottom: 0; height: 120px; opacity: .5; pointer-events: none;
+      }
+      html.dark #boot-splash .bs-wave { opacity: .18; }
+      @keyframes bs-float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-6px) } }
+      @keyframes bs-ripple { 0% { transform: scale(1); opacity: .7 } 100% { transform: scale(1.55); opacity: 0 } }
+      @keyframes bs-slide { 0% { left: -42% } 100% { left: 100% } }
+      @media (prefers-reduced-motion: reduce) {
+        #boot-splash .bs-disc, #boot-splash .bs-ring { animation: none; }
+        #boot-splash .bs-ring { display: none; }
+        #boot-splash .bs-bar i { animation-duration: 2.5s; }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot-splash" role="status" aria-live="polite" aria-label="Loading BoatPro Console">
+      <div class="bs-center">
+        <div class="bs-mark">
+          <span class="bs-ring"></span>
+          <span class="bs-ring bs-late"></span>
+          <div class="bs-disc"><img src="splash-logo.png" alt="BoatPro" width="104" height="104" /></div>
+        </div>
+        <div class="bs-name">BoatPro <span>Console</span></div>
+        <div class="bs-tag">
+          <span class="bs-en">Marina · Fuel · Maintenance</span>
+          <span class="bs-ar" dir="rtl">المراسي · الوقود · الصيانة</span>
+        </div>
+        <div class="bs-bar"><i></i></div>
+      </div>
+      <svg class="bs-wave" viewBox="0 0 1440 120" preserveAspectRatio="none" aria-hidden="true">
+        <path fill="#aee7f3" d="M0,64 C240,112 480,16 720,48 C960,80 1200,112 1440,72 L1440,120 L0,120 Z" />
+        <path fill="#d4f3f9" d="M0,88 C300,56 540,120 840,92 C1080,70 1260,84 1440,100 L1440,120 L0,120 Z" />
+      </svg>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
