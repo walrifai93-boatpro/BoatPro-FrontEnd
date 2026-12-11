@@ -1,0 +1,1 @@
+import{g as a,X as r,Y as s,f as i}from"./generateCategoricalChart-CmrwgYgW.js";import{A as x}from"./Area-DTQ8Bxq4.js";var o=a({chartName:"AreaChart",GraphicalChild:x,axisComponents:[{axisType:"xAxis",AxisComp:r},{axisType:"yAxis",AxisComp:s}],formatAxisMap:i});export{o as A};

@@ -1,0 +1,11 @@
+import{c as y,r as a,j as i,d as L}from"./index-DOH1FL3q.js";import{S,c as j}from"./SearchSuggest-BdUf3E-m.js";/**
+ * @license lucide-react v0.453.0 - ISC
+ *
+ * This source code is licensed under the ISC license.
+ * See the LICENSE file in the root directory of this source tree.
+ */const K=y("LayoutDashboard",[["rect",{width:"7",height:"9",x:"3",y:"3",rx:"1",key:"10lvy0"}],["rect",{width:"7",height:"5",x:"14",y:"3",rx:"1",key:"16une8"}],["rect",{width:"7",height:"9",x:"14",y:"12",rx:"1",key:"1hutg5"}],["rect",{width:"7",height:"5",x:"3",y:"16",rx:"1",key:"ldoo1y"}]]);/**
+ * @license lucide-react v0.453.0 - ISC
+ *
+ * This source code is licensed under the ISC license.
+ * See the LICENSE file in the root directory of this source tree.
+ */const M=y("Menu",[["line",{x1:"4",x2:"20",y1:"12",y2:"12",key:"1e0a9i"}],["line",{x1:"4",x2:"20",y1:"6",y2:"6",key:"1owob3"}],["line",{x1:"4",x2:"20",y1:"18",y2:"18",key:"yk5zj1"}]]);function D({fetchResults:c,localResults:d,onSearch:o,placeholder:x,emptyText:l,tone:h="ocean",className:p="relative hidden flex-1 max-w-md sm:block",inputClassName:k="input !rounded-full ps-10 pe-14",iconSize:m=16,iconClassName:w="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400",kbdClassName:b="pointer-events-none absolute end-3.5 top-1/2 -translate-y-1/2 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-400",recentKey:f,minChars:g=2}){const[v,s]=a.useState(""),r=a.useRef(null);a.useEffect(()=>{const t=e=>{var n;(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"&&(e.preventDefault(),(n=r.current)==null||n.focus())};return window.addEventListener("keydown",t),()=>window.removeEventListener("keydown",t)},[]);const u=t=>t.map(e=>e.onPick?{...e,onPick:()=>{var n;s(""),(n=r.current)==null||n.blur(),e.onPick()}}:e);return i.jsxs(S,{className:p,inputClassName:k,inputRef:r,value:v,onChange:s,onSearch:o?t=>{var e;t.trim()&&(o(t.trim()),s(""),(e=r.current)==null||e.blur())}:void 0,searchRow:!!o,fetchSuggestions:c?t=>c(t).then(u):void 0,suggestions:d?t=>u(d(t)):void 0,minChars:g,debounceMs:220,emptyText:l,placeholder:x,recentKey:f,tone:h,children:[i.jsx(j,{size:m,className:w}),i.jsx("kbd",{className:b,children:L("⌘K")})]})}export{D as H,K as L,M};
