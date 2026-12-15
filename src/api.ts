@@ -3779,6 +3779,9 @@ export interface AdminPortalUser extends ApiUser {
    */
   deletedAt?: string
   deletedBy?: 'self' | 'admin'
+  /** Admin who added this account directly from User Management. */
+  createdBy?: string
+  providerKind?: 'standard' | 'scuba_diver'
   /**
    * A deleted provider's original sign-in identifiers — the live `email` is a
    * `deleted-…@deleted.invalid` placeholder by then. Customers are erased, so
@@ -4305,7 +4308,31 @@ export const adminPortalApi = {
    * the screens that display spend ask for it.
    */
   users: (params?: Record<string, string | number | boolean | undefined>) => get<Ok<Paginated<AdminPortalUser> & { roleCounts: Record<string, number>; stats: Record<string, AdminUserStats>; details?: Record<string, AdminAccountDetails> }>>('/admin-portal/users', params),
-  updateUser: (id: string, body: { isActive?: boolean; onboardingStatus?: string }) => patch<Ok<{ user: AdminPortalUser }>>(`/admin-portal/users/${id}`, body),
+  createUser: (body: {
+    name: string;
+    email: string;
+    password: string;
+    phone?: string;
+    role: string;
+    providerKind?: 'standard' | 'scuba_diver';
+    businessName?: string;
+    city?: string;
+    country?: string;
+    isActive?: boolean;
+    onboardingStatus?: 'approved' | 'pending' | 'incomplete';
+  }) => post<Ok<{ user: AdminPortalUser }>>('/admin-portal/users', body),
+  updateUser: (id: string, body: {
+    isActive?: boolean;
+    onboardingStatus?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    role?: string;
+    providerKind?: 'standard' | 'scuba_diver';
+    businessName?: string;
+    city?: string;
+    country?: string;
+  }) => patch<Ok<{ user: AdminPortalUser }>>(`/admin-portal/users/${id}`, body),
   deleteUser: (id: string) => del<Ok<{ deleted: boolean; id: string }>>(`/admin-portal/users/${id}`),
   /** Sets the password and signs them out everywhere; `emailed` is whether BoatPro's own mail went out. */
   setUserPassword: (id: string, body: { password: string; emailToUser?: boolean }) =>

@@ -2,15 +2,16 @@ import React, { useEffect, useState, useMemo } from 'react'
 import { businessNameOf } from '../../utils/localizedName'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { Users, BadgeCheck, ShieldAlert, Plus, Download, Check, X, Eye, KeyRound, LogIn, Ban, FileCheck2, Trash2 } from 'lucide-react'
+import { Users, BadgeCheck, ShieldAlert, Plus, Download, Check, X, Eye, EyeOff, KeyRound, Ban, Trash2, Pencil, RefreshCw, Loader2 } from 'lucide-react'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { money, type KycItem, avatar } from '../adminData'
 import { listingPhoto } from '../../images'
 import { PageWrap, toKycItem } from './_shared'
 import { Section, Modal, toast, Stars, Counter, Img, downloadCsv } from '../../ui'
-import { AdminHeader, ABadge, AProgress } from '../adminUi'
+import { AdminHeader, ABadge } from '../adminUi'
 import { adminPortalApi, authApi, documentsApi, fileUrl, type AdminAccountDetails, type AdminPortalUser, type AdminUserStats, type AdminWorkerApproval, type ApiVendor, type ApiKycDocument } from '../../api'
 import { roleCountsFrom, roleMeta, type RoleCount } from '../roleMeta'
+import { useAdminPermissions } from '../adminAccess'
 import { confirmAndRun, errorMessage } from '../../async'
 import { useAuth } from '../../auth'
 import { formatPortalDate, formatPortalNumber, formatPortalPercent, translatePortalText, translatePortalTemplate } from '../../i18n/runtime'
@@ -18,6 +19,19 @@ import { label as plainLabel } from './risk/riskShared'
 import { PasswordManager } from './AdminPasswords'
 
 type UsersTab = 'accounts' | 'staff' | 'passwords'
+
+/** Roles an admin can create or edit directly in User Management. */
+const ADMIN_USER_ROLE_KEYS = ['customer', 'boat_provider', 'marina_provider', 'fuel_provider', 'maintenance_provider', 'admin'] as const
+
+function generateStrongPassword(length = 12): string {
+  const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnpqrstuvwxyz', '23456789', '!@#$%&*?']
+  const all = sets.join('')
+  const rand = (n: number) => crypto.getRandomValues(new Uint32Array(1))[0] % n
+  const chars = sets.map(s => s[rand(s.length)])
+  while (chars.length < length) chars.push(all[rand(all.length)])
+  for (let i = chars.length - 1; i > 0; i--) { const j = rand(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]] }
+  return chars.join('')
+}
 
 /** Roles whose `onboarding.status` is enforced — the only ones "Suspend" means anything for. */
 const PROVIDER_ROLE_KEYS = ['boat_provider', 'marina_provider', 'fuel_provider', 'maintenance_provider']
@@ -81,6 +95,12 @@ const mapUser = (u: AdminPortalUser, stats?: AdminUserStats, d?: AdminAccountDet
     phone: d?.phone || u.phone || u.deletedIdentity?.phone || '',
     deleted: !!u.deletedAt,
     deletedAt: u.deletedAt ?? null,
+    addedByAdmin: !!u.createdBy,
+    rawBusinessName: d?.business?.name ?? u.business?.businessName ?? '',
+    city: d?.city ?? u.business?.city ?? '',
+    rawCountry: d?.country ?? u.business?.country ?? '',
+    providerKind: u.providerKind ?? 'standard',
+    onboardingStatus: d?.business?.onboardingStatus ?? u.onboarding?.status ?? 'approved',
     avatar: fileUrl(u.avatar) || avatar(1),
     role: translatePortalText(roleMeta(roleKey).label),
     roleKey,
@@ -389,7 +409,60 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
   const [total, setTotal] = useState(0)
   const { user: me } = useAuth()
   const myId = me ? String(me.id || me._id) : ''
+  const { isOwner } = useAdminPermissions()
   const nav = useNavigate()
+
+  const [userModalOpen, setUserModalOpen] = useState(false)
+  const [editingUser, setEditingUser] = useState<any | null>(null)
+  const [fName, setFName] = useState('')
+  const [fEmail, setFEmail] = useState('')
+  const [fPassword, setFPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [fPhone, setFPhone] = useState('')
+  const [fRole, setFRole] = useState<string>('customer')
+  const [fProviderKind, setFProviderKind] = useState<'standard' | 'scuba_diver'>('standard')
+  const [fBusinessName, setFBusinessName] = useState('')
+  const [fCity, setFCity] = useState('')
+  const [fCountry, setFCountry] = useState('')
+  const [fIsActive, setFIsActive] = useState(true)
+  const [fOnboardingStatus, setFOnboardingStatus] = useState<'approved' | 'pending' | 'incomplete'>('approved')
+  const [savingUser, setSavingUser] = useState(false)
+
+  const openCreateModal = () => {
+    setEditingUser(null)
+    setFName('')
+    setFEmail('')
+    setFPassword('')
+    setShowPassword(false)
+    setFPhone('')
+    setFRole('customer')
+    setFProviderKind('standard')
+    setFBusinessName('')
+    setFCity('')
+    setFCountry('')
+    setFIsActive(true)
+    setFOnboardingStatus('approved')
+    setUserModalOpen(true)
+  }
+
+  const openEditModal = (u: any) => {
+    if (!u.addedByAdmin || u.deleted || u.id === myId) return
+    setEditingUser(u)
+    setFName(u.name || '')
+    setFEmail(u.email || '')
+    setFPassword('')
+    setShowPassword(false)
+    setFPhone(u.phone || '')
+    setFRole(u.roleKey === 'admin_team' ? 'admin' : (u.roleKey || 'customer'))
+    setFProviderKind(u.providerKind === 'scuba_diver' ? 'scuba_diver' : 'standard')
+    setFBusinessName(u.rawBusinessName || '')
+    setFCity(u.city || '')
+    setFCountry(u.rawCountry || '')
+    setFIsActive(!!u.isActive)
+    const os = u.onboardingStatus
+    setFOnboardingStatus(os === 'pending' || os === 'incomplete' ? os : 'approved')
+    setUserModalOpen(true)
+  }
 
   /*
     One loader for the first read and every refresh after an action. The
@@ -585,25 +658,31 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
         title={translatePortalText('User Management')}
         sub={translatePortalText('Every account on BoatPro — customers, providers, their staff and the BoatPro team.')}
         icon={<Users className="text-emerald-500" />}
-        actions={tab === 'accounts' ?
-          <button
-            className="btn-ghost"
-            onClick={() => {
-              if (tf.filtered.length === 0) { toast(translatePortalText('Nothing to export'), 'warn'); return }
-              downloadCsv(`users-${new Date().toISOString().slice(0, 10)}.csv`, [
-                ['Name', 'Email', 'Phone', 'Role', 'Works for / department', 'Status', 'Location', 'Joined', 'Last active', 'Bookings', 'Lifetime spend', 'Last order'],
-                ...tf.filtered.map(u => [
-                  u.name, u.email, u.phone, u.role, u.context, u.status, u.country, u.joined,
-                  u.lastActiveAt ? new Date(u.lastActiveAt).toISOString().slice(0, 10) : '',
-                  u.bookings, u.spend, u.lastOrderAt ? new Date(u.lastOrderAt).toISOString().slice(0, 10) : '',
-                ]),
-              ])
-              toast(translatePortalTemplate('Accounts exported: {{count}}', { count: formatPortalNumber(tf.filtered.length) }))
-            }}
-          >
-            <Download size={15} /> {translatePortalText('Export')}
-          </button> : undefined
-        } />
+        actions={tab === 'accounts' ? (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                if (tf.filtered.length === 0) { toast(translatePortalText('Nothing to export'), 'warn'); return }
+                downloadCsv(`users-${new Date().toISOString().slice(0, 10)}.csv`, [
+                  ['Name', 'Email', 'Phone', 'Role', 'Works for / department', 'Status', 'Location', 'Joined', 'Last active', 'Bookings', 'Lifetime spend', 'Last order'],
+                  ...tf.filtered.map(u => [
+                    u.name, u.email, u.phone, u.role, u.context, u.status, u.country, u.joined,
+                    u.lastActiveAt ? new Date(u.lastActiveAt).toISOString().slice(0, 10) : '',
+                    u.bookings, u.spend, u.lastOrderAt ? new Date(u.lastOrderAt).toISOString().slice(0, 10) : '',
+                  ]),
+                ])
+                toast(translatePortalTemplate('Accounts exported: {{count}}', { count: formatPortalNumber(tf.filtered.length) }))
+              }}
+            >
+              <Download size={15} /> {translatePortalText('Export')}
+            </button>
+            <button type="button" className="btn-admin" onClick={openCreateModal}>
+              <Plus size={15} /> {translatePortalText('Add user')}
+            </button>
+          </div>
+        ) : undefined} />
 
       <WorkerApprovalQueue onChange={reload} />
 
@@ -672,7 +751,11 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                 <div className="flex items-center gap-3 min-w-0">
                   <img src={u.avatar} className="h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-white shadow-soft" />
                   <div className="min-w-0">
-                    <p className="flex items-center gap-1.5 truncate text-[13px] font-extrabold text-deep-900">{u.name}{u.verified && <BadgeCheck size={13} className="shrink-0 text-emerald-500" />}</p>
+                    <p className="flex items-center gap-1.5 truncate text-[13px] font-extrabold text-deep-900">
+                      {u.name}
+                      {u.verified && <BadgeCheck size={13} className="shrink-0 text-emerald-500" />}
+                      {u.addedByAdmin && <span className="shrink-0 rounded-full bg-ocean-50 px-2 py-0.5 text-[10px] font-bold text-ocean-700 ring-1 ring-ocean-200">{translatePortalText('Added by admin')}</span>}
+                    </p>
                     <p className="truncate text-[11px] text-slate-400">{u.email} · {u.country}</p>
                   </div>
                 </div>
@@ -689,6 +772,14 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                 <div className="text-[13px] font-extrabold text-deep-900 whitespace-nowrap">{u.spend > 0 ? money(u.spend) : '—'}</div>
                 <div className="flex justify-end gap-1.5 whitespace-nowrap">
                   <button onClick={() => setSel(u)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText('View account')}><Eye size={13} /></button>
+                  <button
+                    onClick={() => openEditModal(u)}
+                    disabled={!u.addedByAdmin || u.id === myId || u.deleted}
+                    className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40"
+                    title={u.deleted ? translatePortalText('Deleted account — cannot be edited') : u.id === myId ? translatePortalText('You cannot edit your own account here') : !u.addedByAdmin ? translatePortalText('Only users added by an admin can be edited') : translatePortalText('Edit user')}
+                  >
+                    <Pencil size={13} />
+                  </button>
                   <button onClick={() => void resetPassword(u)} disabled={u.deleted} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40" title={translatePortalText(u.deleted ? 'Deleted account — no password to reset' : 'Send password reset')}><KeyRound size={13} /></button>
                   {/* Unblock looked identical to Block — same red ban icon. */}
                   <button onClick={() => void toggleBlocked(u)} disabled={u.id === myId || u.deleted}
@@ -805,6 +896,11 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                   {translatePortalText(sel.id === myId ? 'This is your own account.' : sel.deleted ? 'This account was deleted by its owner and cannot be changed.' : 'Only provider accounts can be suspended. To stop this person signing in, use Block in the list.')}
                 </p>
               )}
+              {sel.addedByAdmin && !sel.deleted && sel.id !== myId && (
+                <button className="btn-ghost" onClick={() => openEditModal(sel)}>
+                  <Pencil size={13} /> {translatePortalText('Edit user')}
+                </button>
+              )}
               {sel.status === 'Suspended' ? (
                 <button className="btn-admin disabled:opacity-50" disabled={!canSuspend(sel)} onClick={() => void setSuspended(sel, false)}>{translatePortalText('Reinstate')}</button>
               ) : (
@@ -813,6 +909,197 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={userModalOpen}
+        onClose={() => { if (!savingUser) setUserModalOpen(false) }}
+        title={editingUser ? translatePortalTemplate('Edit {{name}}', { name: editingUser.name }) : translatePortalText('Add user')}
+      >
+        <form
+          className="space-y-4"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (savingUser) return
+            const name = fName.trim()
+            const email = fEmail.trim()
+            if (name.length < 2) { toast(translatePortalText('Name must be at least 2 characters'), 'warn'); return }
+            if (!email || !email.includes('@')) { toast(translatePortalText('Enter a valid email address'), 'warn'); return }
+            if (!editingUser && fPassword.length < 8) { toast(translatePortalText('Password must be at least 8 characters'), 'warn'); return }
+            const isProv = PROVIDER_ROLE_KEYS.includes(fRole)
+            setSavingUser(true)
+            try {
+              if (editingUser) {
+                await adminPortalApi.updateUser(editingUser.id, {
+                  name,
+                  email,
+                  phone: fPhone.trim(),
+                  role: fRole,
+                  providerKind: fRole === 'boat_provider' ? fProviderKind : undefined,
+                  businessName: isProv ? fBusinessName.trim() : '',
+                  city: fCity.trim(),
+                  country: fCountry.trim(),
+                  isActive: fIsActive,
+                  ...(isProv ? { onboardingStatus: fOnboardingStatus } : {}),
+                })
+                toast(translatePortalTemplate('{{name}} was updated', { name }))
+              } else {
+                await adminPortalApi.createUser({
+                  name,
+                  email,
+                  password: fPassword,
+                  phone: fPhone.trim() || undefined,
+                  role: fRole,
+                  providerKind: fRole === 'boat_provider' ? fProviderKind : undefined,
+                  businessName: isProv && fBusinessName.trim() ? fBusinessName.trim() : undefined,
+                  city: fCity.trim() || undefined,
+                  country: fCountry.trim() || undefined,
+                  isActive: fIsActive,
+                  ...(isProv ? { onboardingStatus: fOnboardingStatus } : {}),
+                })
+                toast(translatePortalTemplate('{{name}} was added', { name }))
+              }
+              setUserModalOpen(false)
+              setSel(null)
+              await reload()
+            } catch (err) {
+              toast(errorMessage(err), 'warn')
+            } finally {
+              setSavingUser(false)
+            }
+          }}
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="label">{translatePortalText('Full name')} <span className="text-rose-500">*</span></label>
+              <input className="input" value={fName} onChange={e => setFName(e.target.value)} placeholder={translatePortalText('e.g. Ramzi Aladmawi')} maxLength={100} required />
+            </div>
+            <div>
+              <label className="label">{translatePortalText('Email')} <span className="text-rose-500">*</span></label>
+              <input type="email" className="input" value={fEmail} onChange={e => setFEmail(e.target.value)} placeholder={translatePortalText('name@example.com')} maxLength={150} required />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="label">{translatePortalText('Role')} <span className="text-rose-500">*</span></label>
+              <select className="input" value={fRole} onChange={e => setFRole(e.target.value)}>
+                {ADMIN_USER_ROLE_KEYS.filter(r => r !== 'admin' || isOwner).map(r => (
+                  <option key={r} value={r}>{roleMeta(r).icon} {translatePortalText(roleMeta(r).label)}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label">{translatePortalText('Phone')}</label>
+              <input className="input" dir="ltr" value={fPhone} onChange={e => setFPhone(e.target.value)} placeholder="+9665XXXXXXXX" maxLength={30} />
+            </div>
+          </div>
+
+          {!editingUser && (
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="label !mb-0">{translatePortalText('Password')} <span className="text-rose-500">*</span></label>
+                <button
+                  type="button"
+                  onClick={() => { setFPassword(generateStrongPassword()); setShowPassword(true) }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 hover:underline"
+                >
+                  <RefreshCw size={11} /> {translatePortalText('Generate')}
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  className="input pe-10"
+                  value={fPassword}
+                  onChange={e => setFPassword(e.target.value)}
+                  placeholder={translatePortalText('At least 8 characters')}
+                  minLength={8}
+                  maxLength={72}
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(s => !s)}
+                  className="absolute inset-y-0 end-0 grid w-10 place-items-center text-slate-400 hover:text-deep-900"
+                  aria-label={translatePortalText(showPassword ? 'Hide password' : 'Show password')}
+                >
+                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {PROVIDER_ROLE_KEYS.includes(fRole) && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label">{translatePortalText('Business name')}</label>
+                <input className="input" value={fBusinessName} onChange={e => setFBusinessName(e.target.value)} placeholder={translatePortalText('e.g. Red Sea Charters')} maxLength={150} />
+              </div>
+              {fRole === 'boat_provider' ? (
+                <div>
+                  <label className="label">{translatePortalText('Provider type')}</label>
+                  <select className="input" value={fProviderKind} onChange={e => setFProviderKind(e.target.value as 'standard' | 'scuba_diver')}>
+                    <option value="standard">{translatePortalText('Standard boat provider')}</option>
+                    <option value="scuba_diver">{translatePortalText('Scuba diving')}</option>
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="label">{translatePortalText('Approval')}</label>
+                  <select className="input" value={fOnboardingStatus} onChange={e => setFOnboardingStatus(e.target.value as 'approved' | 'pending' | 'incomplete')}>
+                    <option value="approved">{translatePortalText('Approved')}</option>
+                    <option value="pending">{translatePortalText('Pending')}</option>
+                    <option value="incomplete">{translatePortalText('Incomplete')}</option>
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          {fRole === 'boat_provider' && (
+            <div>
+              <label className="label">{translatePortalText('Approval')}</label>
+              <select className="input" value={fOnboardingStatus} onChange={e => setFOnboardingStatus(e.target.value as 'approved' | 'pending' | 'incomplete')}>
+                <option value="approved">{translatePortalText('Approved')}</option>
+                <option value="pending">{translatePortalText('Pending')}</option>
+                <option value="incomplete">{translatePortalText('Incomplete')}</option>
+              </select>
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="label">{translatePortalText('City')}</label>
+              <input className="input" value={fCity} onChange={e => setFCity(e.target.value)} placeholder={translatePortalText('e.g. Jeddah')} maxLength={120} />
+            </div>
+            <div>
+              <label className="label">{translatePortalText('Country')}</label>
+              <input className="input" value={fCountry} onChange={e => setFCountry(e.target.value)} placeholder={translatePortalText('e.g. Saudi Arabia')} maxLength={80} />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2.5 rounded-xl bg-sand px-3.5 py-2.5 text-xs font-semibold text-deep-900">
+            <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={fIsActive} onChange={e => setFIsActive(e.target.checked)} />
+            {translatePortalText('Account is active (can sign in)')}
+          </label>
+
+          {editingUser && (
+            <p className="text-[11px] text-slate-400">
+              {translatePortalText('To change this account’s password, use the key icon or the Passwords tab.')}
+            </p>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <button type="button" className="btn-ghost" onClick={() => setUserModalOpen(false)} disabled={savingUser}>
+              {translatePortalText('Cancel')}
+            </button>
+            <button type="submit" className="btn-admin" disabled={savingUser}>
+              {savingUser && <Loader2 size={14} className="animate-spin" />}
+              {translatePortalText(savingUser ? 'Saving…' : editingUser ? 'Save changes' : 'Create user')}
+            </button>
+          </div>
+        </form>
       </Modal>
     </PageWrap>
   )
