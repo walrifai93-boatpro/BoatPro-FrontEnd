@@ -469,6 +469,27 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
     })
   }
 
+  /** Permanently close an account from User Management after explicit confirmation. */
+  const deleteUser = async (u: any) => {
+    if (u.id === myId) { toast(translatePortalText('You cannot delete your own account'), 'warn'); return }
+    if (u.deleted) { toast(translatePortalText('This account is already deleted'), 'warn'); return }
+    return confirmAndRun({
+      title: translatePortalTemplate('Delete {{name}}?', { name: u.name }),
+      body: u.roleKey === 'admin' || u.roleKey === 'admin_team'
+        ? 'Do you want to delete this admin account? They will lose access immediately and this cannot be undone.'
+        : 'Do you want to delete this account? They will no longer be able to sign in and this cannot be undone.',
+      confirmLabel: 'Delete',
+      busyLabel: 'Deleting…',
+      danger: true,
+      success: translatePortalTemplate('{{name}} was deleted', { name: u.name }),
+      run: async () => {
+        await adminPortalApi.deleteUser(u.id)
+        setSel(prev => (prev?.id === u.id ? null : prev))
+        await reload()
+      },
+    })
+  }
+
   /*
     Suspend via onboarding status — what the provider apps actually read.
     Only providers: for a customer, worker or admin `onboarding.status` is
@@ -674,6 +695,11 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                     className={`grid h-8 w-8 place-items-center rounded-lg disabled:cursor-not-allowed disabled:opacity-40 ${!u.isActive ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100' : 'bg-rose-50 text-rose-500 hover:bg-rose-100'}`}
                     title={u.id === myId ? translatePortalText('You cannot block your own account') : u.deleted ? translatePortalText('Deleted by its owner — cannot be reactivated') : !u.isActive ? translatePortalText('Unblock — let them sign in again') : translatePortalText('Block — stop them signing in')}>
                     {!u.isActive ? <Check size={13} /> : <Ban size={13} />}
+                  </button>
+                  <button onClick={() => void deleteUser(u)} disabled={u.id === myId || u.deleted}
+                    className="grid h-8 w-8 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40"
+                    title={u.id === myId ? translatePortalText('You cannot delete your own account') : u.deleted ? translatePortalText('This account is already deleted') : translatePortalText('Delete — permanently remove this account')}>
+                    <Trash2 size={13} />
                   </button>
                 </div>
               </motion.div>

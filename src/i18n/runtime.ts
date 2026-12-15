@@ -42,6 +42,7 @@ import { MAINT_ESTIMATE_ARABIC_MESSAGES } from './maintEstimateMessages'
 import { TRAINING_ARABIC_MESSAGES } from './trainingMessages'
 import { GAP_PORTAL_5_ARABIC_MESSAGES } from './gapPortal5Messages'
 import { GAP_PORTAL_6_ARABIC_MESSAGES } from './gapPortal6Messages'
+import { MARINA_LIST_ARABIC_MESSAGES } from './marinaListMessages'
 import { GAP_PORTAL_7A_ARABIC_MESSAGES } from './gapPortal7aMessages'
 import { SEARCH_SUGGEST_ARABIC_MESSAGES } from './searchSuggestMessages'
 
@@ -285,6 +286,7 @@ addMessages(MAINT_ESTIMATE_ARABIC_MESSAGES, false)
 addMessages(TRAINING_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_5_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_6_ARABIC_MESSAGES, false)
+addMessages(MARINA_LIST_ARABIC_MESSAGES, false)
 addMessages(GAP_PORTAL_7A_ARABIC_MESSAGES, false)
 addMessages(SEARCH_SUGGEST_ARABIC_MESSAGES, false)
 

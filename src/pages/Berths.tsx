@@ -15,6 +15,7 @@ import { useMarinaPermissions } from '../auth'
 import { StaffAccessNote } from '../components/StaffAccessNote'
 import DockModal from '../components/DockModal'
 import { canonicalField, formatPortalNumber, meterUnit, translatePortalText, translatePortalTemplate } from '../i18n/runtime'
+import { marinaListName, useMarinaList } from '../shared/marinaLists'
 
 
 // The five berth states, in the operator's language.
@@ -25,13 +26,7 @@ const STATUSES: { value: SlotStatus; label: string }[] = [
   { value: 'maintenance', label: 'Maintenance' },
   { value: 'blocked', label: 'Blocked' },
 ]
-const CATEGORIES: SlotCategory[] = ['standard', 'premium', 'superyacht', 'catamaran', 'day_dock']
 const POWER = ['16A', '32A', '63A', '3-phase 125A']
-/** Berth types as an operator says them; `humanize` printed "Day Dock" for a short-stay berth. */
-const CATEGORY_LABELS: Record<string, string> = {
-  standard: 'Standard', premium: 'Premium', superyacht: 'Superyacht', catamaran: 'Catamaran', day_dock: 'Day berth (short stays)',
-}
-const categoryLabel = (c?: string) => (c && CATEGORY_LABELS[c] ? translatePortalText(CATEGORY_LABELS[c]) : humanize(c))
 
 /** "A-01" — how the crew writes a berth. */
 const code = (b: ApiBerthMapEntry) => `${b.pontoon}-${String(b.number).padStart(2, '0')}`
@@ -66,6 +61,8 @@ export default function Berths() {
   const location = useLocation()
   const { currency } = useMarina()
   const { reloadOverview } = useOps()
+  const berthClasses = useMarinaList('berth_class')
+  const categoryLabel = berthClasses.name
   const state = useAsync(() => portalApi.berthMap().then(r => r.data), [])
   // Loaded here rather than only inside the Dock Plans tab, because the
   // "berths aren't bookable yet" warning has to be visible on the Berths tab —
@@ -373,7 +370,7 @@ export default function Berths() {
             <option value="All">{translatePortalText("All statuses")}</option>{STATUSES.map(s => <option key={s.value} value={s.value}>{translatePortalText(s.label)}</option>)}
           </select>
           <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="input !w-auto !py-2 text-xs font-semibold">
-            <option value="All">{translatePortalText("All berth types")}</option>{CATEGORIES.map(c => <option key={c} value={c}>{categoryLabel(c)}</option>)}
+            <option value="All">{translatePortalText("All berth types")}</option>{berthClasses.all.map(c => <option key={c.key} value={c.key}>{marinaListName(c)}</option>)}
           </select>
           <span className="ms-auto text-xs font-semibold text-slate-400">{formatPortalNumber(rows.length)} {translatePortalText("shown")}</span>
         </div>
@@ -495,7 +492,7 @@ export default function Berths() {
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-400">{translatePortalText(humanize(b.category))} {translatePortalText("· Dock ")}{b.pontoon}</p>
+                            <p className="text-[11px] text-slate-400">{categoryLabel(b.category)} {translatePortalText("· Dock ")}{b.pontoon}</p>
                           </td>
                           <td className="td text-xs text-slate-500">
                             {boat && hold ? <>{hold.icon} {hold.boat}<p className="text-[11px] text-slate-400">{translatePortalText(hold.state)} · {fmtDate(boat.startDate)} → {fmtDate(boat.endDate)}</p></> : b.workOrder ? <span className="text-amber-600">🔧 {b.workOrder.title}</span> : '—'}

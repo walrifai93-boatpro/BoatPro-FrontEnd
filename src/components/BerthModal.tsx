@@ -2,18 +2,19 @@ import React, { useState, useEffect } from 'react'
 import { useFormErrors, FieldError, submitFailureMessage } from '../shared/formErrors'
 import { Plus, Trash2, Loader2, ImageOff, UploadCloud, X, Eye } from 'lucide-react'
 import { Modal, toast, pickFiles } from '../ui'
-import { useMarina, humanize } from '../live'
+import { useMarina } from '../live'
 import { marinaApi, fileUrl, type ApiBerthMapEntry, type ApiPontoon, type SlotCategory } from '../api'
 import { useLimitAwareAction, usePackageUsage } from '../shared/packageLimit'
 import { canonicalField, translatePortalText } from '../i18n/runtime'
+import { marinaListName, useMarinaList } from '../shared/marinaLists'
 
 
-const CATEGORIES: SlotCategory[] = ['standard', 'premium', 'superyacht', 'catamaran', 'day_dock']
 const POWER = ['16A', '32A', '63A', '3-phase 125A']
 
 export interface BerthFormData {
   dock: string
   num: number
+  /** '' until the operator picks: the admin's first switched-on berth class. */
   category: SlotCategory
   maxLength?: number
   maxBeam?: number
@@ -54,17 +55,19 @@ export default function BerthModal({
   const { currency } = useMarina()
   const createSlot = useLimitAwareAction(marinaApi.createSlot)
   const usage = usePackageUsage()
+  const berthClasses = useMarinaList('berth_class')
 
   const [form, setForm] = useState<BerthFormData>({
     dock: '',
     num: 1,
-    category: 'standard',
+    category: '',
     water: true,
     wifi: true,
     power: '32A',
     images: [],
   })
   const [busy, setBusy] = useState(false)
+  const categoryValue = form.category || berthClasses.active[0]?.key || ''
   const [uploadingImages, setUploadingImages] = useState(false)
   const [stagedFiles, setStagedFiles] = useState<File[]>([])
   const [previewImage, setPreviewImage] = useState<string | null>(null)
@@ -97,7 +100,7 @@ export default function BerthModal({
       setForm({
         dock: defaultDock,
         num: 1,
-        category: 'standard',
+        category: '',
         water: true,
         wifi: true,
         power: '32A',
@@ -181,7 +184,7 @@ export default function BerthModal({
     setBusy(true)
     const validImages = form.images.filter((img) => !img.startsWith('blob:'))
     const specs = {
-      category: form.category ?? 'standard',
+      category: categoryValue || undefined,
       maxLength: form.maxLength,
       maxWidth: form.maxBeam,
       maxDepth: form.maxDraft,
@@ -316,12 +319,13 @@ export default function BerthModal({
               'Category',
               <select
                 className="input"
-                value={form.category ?? 'standard'}
+                value={categoryValue}
                 onChange={(e) => setForm((f) => ({ ...f, category: e.target.value as SlotCategory }))}
               >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {humanize(c)}
+                {/* Switched-on classes, plus a switched-off one this berth still holds. */}
+                {berthClasses.choices(berth?.category).map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {marinaListName(c)}
                   </option>
                 ))}
               </select>

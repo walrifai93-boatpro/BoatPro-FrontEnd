@@ -93,6 +93,8 @@ const NAV: NavPanel[] = [
       { to: '/admin/marina/providers', label: 'Provider Directory', icon: LayoutGrid, roleCount: 'marina_provider' },
       { to: '/admin/marina/addon-requests', label: 'Add-On Requests', icon: Sparkles },
       { to: '/admin/marina/listings', label: 'Marinas & Berths', icon: Anchor },
+      // Facilities, service categories and berth classes — what every marina picks from.
+      { to: '/admin/marina/lists', label: 'Marina Lists', icon: Layers },
       { to: '/admin/marina/bookings', label: 'Berth Bookings', icon: CalendarCheck2 },
       { to: '/admin/marina/workers', label: 'Worker Requests', icon: Users, workerCount: 'marina' },
       { to: '/admin/marina/approvals', label: 'Marina Approvals', icon: ShieldCheck, marinaApprovalCount: true },

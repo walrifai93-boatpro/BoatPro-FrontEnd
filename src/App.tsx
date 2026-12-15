@@ -140,6 +140,7 @@ const ProviderAnalytics = lazyPage(() => import('./admin/pages/ProviderDomain').
 const ProviderCommissionRevenue = lazyPage(() => import('./admin/pages/ProviderDomain').then(m => ({ default: m.ProviderCommissionRevenue })))
 const ProviderPackageRevenue = lazyPage(() => import('./admin/pages/ProviderDomain').then(m => ({ default: m.ProviderPackageRevenue })))
 const ProviderWorkers = lazyPage(() => import('./admin/pages/ProviderWorkers').then(m => ({ default: m.ProviderWorkers })))
+const AdminMarinaLists = lazyPage(() => import('./admin/pages/AdminMarinaLists'))
 const AdminBoatApprovals = lazyPage(() => import('./admin/pages/AdminBoatApprovals'))
 const AdminFuelStationApprovals = lazyPage(() => import('./admin/pages/AdminFuelStationApprovals'))
 const AdminMarinaApprovals = lazyPage(() => import('./admin/pages/AdminMarinaApprovals'))
@@ -490,6 +491,7 @@ export default function App() {
           <Route path="marina/bookings" element={<ProviderBookings cfg={CFGS.marina} />} />
           <Route path="marina/workers" element={<ProviderWorkers cfg={CFGS.marina} />} />
           <Route path="marina/approvals" element={<AdminMarinaApprovals />} />
+          <Route path="marina/lists" element={<AdminMarinaLists />} />
           <Route path="marina/commission-revenue" element={<ProviderCommissionRevenue cfg={CFGS.marina} />} />
           <Route path="marina/package-revenue" element={<ProviderPackageRevenue cfg={CFGS.marina} />} />
           <Route path="marina/reviews" element={<ProviderReviews cfg={CFGS.marina} />} />

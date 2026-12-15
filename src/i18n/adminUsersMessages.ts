@@ -142,4 +142,13 @@ export const ADMIN_USERS_ARABIC_MESSAGES: Record<string, string> = {
   'Hello {{name}},': 'مرحبًا {{name}}،',
   'Your BoatPro password has been changed by the BoatPro team.': 'قام فريق BoatPro بتغيير كلمة مرورك.',
   'Please sign in and change it from your profile.': 'يرجى تسجيل الدخول وتغييرها من ملفك الشخصي.',
+
+  // Account deletion from User Management
+  'Delete {{name}}?': 'حذف {{name}}؟',
+  'Do you want to delete this account? They will no longer be able to sign in and this cannot be undone.': 'هل تريد حذف هذا الحساب؟ لن يتمكن من تسجيل الدخول بعد الآن ولا يمكن التراجع عن هذا الإجراء.',
+  'Do you want to delete this admin account? They will lose access immediately and this cannot be undone.': 'هل تريد حذف حساب المسؤول هذا؟ سيفقد الوصول فورًا ولا يمكن التراجع عن هذا الإجراء.',
+  '{{name}} was deleted': 'تم حذف {{name}}',
+  'You cannot delete your own account': 'لا يمكنك حذف حسابك الخاص',
+  'This account is already deleted': 'هذا الحساب محذوف بالفعل',
+  'Delete — permanently remove this account': 'حذف — إزالة هذا الحساب نهائيًا',
 }

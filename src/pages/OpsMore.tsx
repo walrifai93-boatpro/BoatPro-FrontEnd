@@ -15,36 +15,13 @@ import {
 import { DateField } from '../components/SemanticFormControls'
 import { confirmAndRun } from '../async'
 import { canonicalField, formatPortalDate, formatPortalNumber, localizedField, translatePortalText } from '../i18n/runtime'
+import { marinaListEmoji, marinaListHint, marinaListName, useMarinaList } from '../shared/marinaLists'
 import { suggestFields } from '../shared/SearchSuggest'
 
 
 // ═══ Facilities ═══
-// Every facility the platform knows about, with the operator's own detail line.
-const FACILITY_META: { key: FacilityKey; name: string; icon: string; hint: string }[] = [
-  { key: 'fuel', name: 'Fuel Dock', icon: '⛽', hint: 'Grades & opening hours' },
-  { key: 'electricity', name: 'Electricity', icon: '⚡', hint: 'Pedestal amperages' },
-  { key: 'water', name: 'Fresh Water', icon: '💧', hint: 'Potable supply points' },
-  { key: 'waste', name: 'Waste Disposal', icon: '🗑️', hint: 'Recycling & oil disposal' },
-  { key: 'pumpout', name: 'Pump-Out Station', icon: '🚰', hint: 'Fixed or mobile cart' },
-  { key: 'showers', name: 'Showers', icon: '🚿', hint: 'Blocks & access' },
-  { key: 'restrooms', name: 'Restrooms', icon: '🚻', hint: 'Accessibility & hours' },
-  { key: 'laundry', name: 'Laundry', icon: '🧺', hint: 'Machines & payment' },
-  { key: 'wifi', name: 'Wi-Fi', icon: '📶', hint: 'Coverage across the docks' },
-  { key: 'restaurant', name: 'Restaurant', icon: '🍽️', hint: 'Name & serving hours' },
-  { key: 'cafe', name: 'Café', icon: '☕', hint: 'Dockside hours' },
-  { key: 'parking', name: 'Parking', icon: '🅿️', hint: 'Spaces & EV chargers' },
-  { key: 'security', name: 'Security', icon: '🛡️', hint: 'Patrols & gated docks' },
-  { key: 'cctv', name: 'CCTV', icon: '📹', hint: 'Cameras & retention' },
-  { key: 'pool', name: 'Swimming Pool', icon: '🏊', hint: 'Access & hours' },
-  { key: 'gym', name: 'Gym', icon: '🏋️', hint: 'Access & hours' },
-  { key: 'supermarket', name: 'Provisioning Shop', icon: '🛒', hint: 'On-site groceries' },
-  { key: 'boatlift', name: 'Boat Lift', icon: '⛴️', hint: 'Capacity' },
-  { key: 'crane', name: 'Crane', icon: '🏗️', hint: 'Capacity & booking' },
-  { key: 'customs', name: 'Customs Office', icon: '🛃', hint: 'Port of entry hours' },
-  { key: 'prayer_room', name: 'Prayer Room', icon: '🕌', hint: 'Location' },
-  { key: 'lounge', name: 'Guest Lounge', icon: '🛋️', hint: 'Access & hours' },
-]
-
+// The admin's facility list (Admin → Marinas → Marina Lists), with the
+// operator's own availability and detail line for each.
 /** `facilitiesSchema` caps each detail line at this. */
 const FACILITY_DETAIL_MAX = 200
 
@@ -55,6 +32,10 @@ export function Facilities() {
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [editing, setEditing] = useState<FacilityKey | null>(null)
   const [detailDraft, setDetailDraft] = useState('')
+  const facilityList = useMarinaList('facility')
+  // Switched-on facilities, plus any switched-off one this marina still lists.
+  const facilityMeta = facilityList.choices(...Object.keys(saved))
+  const editingEntry = editing ? facilityList.entry(editing) : null
 
   React.useEffect(() => {
     if (!state.data) return
@@ -74,8 +55,7 @@ export function Facilities() {
       setSaved(next)
       await state.reload()
       await reloadMarina()
-      const name = FACILITY_META.find(f => f.key === key)?.name ?? key
-      toast(`${translatePortalText(name)} ${translatePortalText(on ? 'now available ✅' : 'marked unavailable')}`, on ? 'success' : 'warn')
+      toast(`${facilityList.name(key)} ${translatePortalText(on ? 'now available ✅' : 'marked unavailable')}`, on ? 'success' : 'warn')
     } catch (e) {
       toast(translatePortalText(e instanceof Error ? e.message : 'Could not publish that change'), 'warn')
     } finally { setBusyKey(null) }
@@ -104,24 +84,24 @@ export function Facilities() {
   return (
     <div>
       <PageHeader title={translatePortalText("Marina Facilities")} icon={<Building2 className="text-ocean-500" />}
-        sub={translatePortalText(`${on} of ${FACILITY_META.length} facilities currently available to guests — toggles publish instantly to the BoatPro app`)} />
+        sub={translatePortalText(`${on} of ${facilityMeta.length} facilities currently available to guests — toggles publish instantly to the BoatPro app`)} />
 
       <AsyncBlock state={state} loadingLabel="Loading facilities…">
         {() => (
           <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
-            {FACILITY_META.map((f, i) => {
+            {facilityMeta.map((f, i) => {
               const v = saved[f.key] ?? { available: false, detail: '' }
               return (
                 <motion.div key={f.key} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i * 0.03, 0.5) }}
                   className={`card card-hover p-5 ${!v.available && 'opacity-70'} ${busyKey === f.key ? 'animate-pulse' : ''}`}>
                   <div className="flex items-start justify-between">
-                    <span className={`grid h-12 w-12 place-items-center rounded-2xl text-2xl ${v.available ? 'bg-ocean-50' : 'bg-slate-100 grayscale'}`}>{f.icon}</span>
+                    <span className={`grid h-12 w-12 place-items-center rounded-2xl text-2xl ${v.available ? 'bg-ocean-50' : 'bg-slate-100 grayscale'}`}>{marinaListEmoji(f.icon)}</span>
                     <Toggle on={v.available} onChange={val => toggle(f.key, val)} />
                   </div>
-                  <p className="mt-3 font-display font-bold text-deep-900">{translatePortalText(f.name)}</p>
+                  <p className="mt-3 font-display font-bold text-deep-900" dir="auto">{marinaListName(f)}</p>
                   <button className="mt-0.5 text-left text-xs text-slate-400 hover:text-ocean-600"
                     onClick={() => { setEditing(f.key); setDetailDraft(v.detail) }}>
-                    {localizedField<string>(state.data?.facilities.find((facility) => facility.key === f.key), 'detail', v.detail) || translatePortalText(`Add detail — ${f.hint}`)}
+                    {localizedField<string>(state.data?.facilities.find((facility) => facility.key === f.key), 'detail', v.detail) || `${translatePortalText('Add detail')} — ${marinaListHint(f)}`}
                   </button>
                   <p className={`mt-2 text-[11px] font-extrabold uppercase tracking-wide ${v.available ? 'text-emerald-600' : 'text-rose-500'}`}>{translatePortalText(v.available ? '● Available' : '● Unavailable')}</p>
                 </motion.div>
@@ -131,10 +111,10 @@ export function Facilities() {
         )}
       </AsyncBlock>
 
-      <Modal open={!!editing} onClose={() => setEditing(null)} title={`✏️ ${translatePortalText(FACILITY_META.find(f => f.key === editing)?.name ?? 'Facility')}`}>
+      <Modal open={!!editing} onClose={() => setEditing(null)} title={`✏️ ${editingEntry ? marinaListName(editingEntry) : translatePortalText('Facility')}`}>
         <label className="label">{translatePortalText("What should boaters know?")}</label>
         <input className="input" value={detailDraft} maxLength={FACILITY_DETAIL_MAX} onChange={e => setDetailDraft(e.target.value)}
-          placeholder={translatePortalText(FACILITY_META.find(f => f.key === editing)?.hint ?? '')} />
+          placeholder={editingEntry ? marinaListHint(editingEntry) : ''} />
         <p className="mt-1 text-end text-[11px] text-slate-400">{formatPortalNumber(detailDraft.length)}/{formatPortalNumber(FACILITY_DETAIL_MAX)}</p>
         <div className="mt-6 flex justify-end gap-2">
           <button className="btn-ghost" onClick={() => setEditing(null)}>{translatePortalText("Cancel")}</button>
@@ -662,11 +642,6 @@ function WorkOrderModal({ open, onClose, onDone, currency, staff, berths }: {
 // ═══ Service Requests ═══
 const SVC_FLOW: ApiServiceBooking['status'][] = ['pending', 'confirmed', 'completed']
 const SVC_LABEL: Record<string, string> = { pending: 'New', confirmed: 'Accepted', completed: 'Completed', cancelled: 'Cancelled' }
-const SVC_ICON: Record<string, string> = {
-  lounge: '🛋️', washroom: '🚻', prayer_room: '🕌', parking: '🅿️', maintenance: '🔧',
-  boat_cleaning: '🧽', boat_washing: '🚿', electricity: '⚡', water_supply: '💧',
-  waste_disposal: '🗑️', ice_supply: '🧊', internet: '📶', security: '🛡️',
-}
 /**
  * The list endpoint returns the raw `payment` ref (not in `ApiServiceBooking`).
  * The server refuses "completed" until it is set — see `updateServiceBookingStatus`.
@@ -687,6 +662,7 @@ export function Services() {
   const [q, setQ] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
   const [addingService, setAddingService] = useState(false)
+  const serviceCategories = useMarinaList('service_category')
 
   const state = useAsync(() => portalApi.serviceRequests({ limit: 100 }).then(r => r.data), [])
   const reqs = state.data?.items ?? []
@@ -699,9 +675,9 @@ export function Services() {
     return reqs.filter(r => {
       const svc = typeof r.service === 'object' && r.service ? r.service : null
       const who = personOf(r.customer)
-      return `${svc?.name ?? ''} ${svc?.category ?? ''} ${who?.name ?? ''}`.toLowerCase().includes(term)
+      return `${svc?.name ?? ''} ${svc?.category ?? ''} ${serviceCategories.name(svc?.category)} ${who?.name ?? ''}`.toLowerCase().includes(term)
     })
-  }, [reqs, q])
+  }, [reqs, q, serviceCategories])
 
   const refresh = async () => { await state.reload(); await reloadOverview() }
 
@@ -807,7 +783,7 @@ export function Services() {
             suggestions={(term: string) => suggestFields(reqs, [
               { kind: 'Service', icon: '🛎️', get: r => (typeof r.service === 'object' && r.service ? r.service.name : undefined), sub: r => personOf(r.customer)?.name },
               { kind: 'Customer', icon: '👤', get: r => personOf(r.customer)?.name, sub: r => (typeof r.service === 'object' && r.service ? r.service.name : undefined) },
-              { kind: 'Category', icon: '🏷️', get: r => (typeof r.service === 'object' && r.service?.category ? translatePortalText(humanize(r.service.category)) : undefined) },
+              { kind: 'Category', icon: '🏷️', get: r => (typeof r.service === 'object' && r.service?.category ? serviceCategories.name(r.service.category) : undefined) },
             ], term)} />
         </>} />
 
@@ -851,11 +827,11 @@ export function Services() {
               return (
                 <motion.div key={rid || i} layout initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i * 0.05, 0.4) }} className="card card-hover p-5">
                   <div className="flex items-start gap-3">
-                    <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-ocean-50 text-2xl">{SVC_ICON[svc?.category ?? ''] ?? '🛎️'}</span>
+                    <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-ocean-50 text-2xl">{svc?.category ? marinaListEmoji(serviceCategories.entry(svc.category).icon) : '🛎️'}</span>
                     <div className="min-w-0 flex-1">
                       <p className="break-words font-display font-bold text-deep-900">{svc ? localizedField<string>(svc, 'name') ?? svc.name : translatePortalText('Service')}</p>
                       {/* A deleted account comes back unpopulated — say so rather than "Guest". */}
-                      <p className="truncate text-xs text-slate-400">{svc ? translatePortalText(humanize(svc.category)) : ''} · {who?.name ?? translatePortalText(r.customer ? 'Guest' : 'Deleted account')}</p>
+                      <p className="truncate text-xs text-slate-400">{svc ? serviceCategories.name(svc.category) : ''} · {who?.name ?? translatePortalText(r.customer ? 'Guest' : 'Deleted account')}</p>
                     </div>
                   <Badge dot={r.status === 'confirmed'}>{SVC_LABEL[r.status]}</Badge>
                   </div>
@@ -922,10 +898,10 @@ export function Services() {
           <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
             {catalogue.map((s, i) => (
               <div key={idOf(s) || i} className={`flex items-center gap-3 rounded-2xl border border-slate-100 p-3 ${togglingId === idOf(s) ? 'animate-pulse' : ''}`}>
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-sand text-lg">{SVC_ICON[s.category] ?? '🛎️'}</span>
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-sand text-lg">{marinaListEmoji(serviceCategories.entry(s.category).icon)}</span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-deep-900" title={localizedField<string>(s, 'name') ?? s.name}>{localizedField<string>(s, 'name') ?? s.name}</p>
-                  <p className="truncate text-[11px] text-slate-400">{translatePortalText(humanize(s.category))} · {translatePortalText(humanize(s.pricingUnit))}</p>
+                  <p className="truncate text-[11px] text-slate-400">{serviceCategories.name(s.category)} · {translatePortalText(humanize(s.pricingUnit))}</p>
                 </div>
                 <span className="font-display font-extrabold text-deep-900">{s.price > 0 ? formatMoney(s.price, currency) : translatePortalText('Free')}</span>
                 {/* `s.id` came from the translation layer; `idOf` reads `_id` too. */}
@@ -942,21 +918,20 @@ export function Services() {
   )
 }
 
-const SERVICE_CATEGORIES = [
-  'lounge', 'washroom', 'prayer_room', 'parking', 'maintenance', 'boat_cleaning', 'boat_washing',
-  'electricity', 'water_supply', 'waste_disposal', 'ice_supply', 'internet', 'security',
-] as const
-
 function AddServiceModal({ open, onClose, onDone, marinaId, currency, existingNames }: {
   open: boolean; onClose: () => void; onDone: () => Promise<void>; marinaId?: string; currency: string; existingNames: string[]
 }) {
   const [busy, setBusy] = useState(false)
-  const [f, setF] = useState({ name: '', category: 'boat_cleaning', price: '', pricingUnit: 'per_use', description: '' })
+  const [f, setF] = useState({ name: '', category: '', price: '', pricingUnit: 'per_use', description: '' })
+  // The admin's switched-on service categories; the first one until the operator picks.
+  const serviceCategories = useMarinaList('service_category')
+  const category = f.category || serviceCategories.active[0]?.key || ''
 
   const submit = async () => {
     if (busy) return
     if (!marinaId) { toast(translatePortalText('Your marina is still loading'), 'warn'); return }
     if (!f.name.trim() || f.price === '') { toast(translatePortalText('Name and price are required'), 'warn'); return }
+    if (!category) { toast(translatePortalText('Pick a category'), 'warn'); return }
     // Mirrors createMarinaServiceSchema (name 2–150, price ≥ 0) so the form keeps
     // what was typed instead of bouncing off a 400.
     if (f.name.trim().length < 2) { toast(translatePortalText('The name needs at least 2 characters'), 'warn'); return }
@@ -968,11 +943,11 @@ function AddServiceModal({ open, onClose, onDone, marinaId, currency, existingNa
     setBusy(true)
     try {
       await servicesApi.create({
-        marinaId, name: f.name.trim(), category: f.category, price,
+        marinaId, name: f.name.trim(), category, price,
         pricingUnit: f.pricingUnit, description: f.description.trim() || undefined,
       })
       toast(translatePortalText(`${f.name} added to your service list`))
-      onClose(); setF({ name: '', category: 'boat_cleaning', price: '', pricingUnit: 'per_use', description: '' })
+      onClose(); setF({ name: '', category: '', price: '', pricingUnit: 'per_use', description: '' })
       await onDone()
     } catch (e) {
       toast(translatePortalText(e instanceof Error ? e.message : 'Could not add the service'), 'warn')
@@ -985,8 +960,8 @@ function AddServiceModal({ open, onClose, onDone, marinaId, currency, existingNa
         <div><label className="label">{translatePortalText("Name")}</label><input className="input" maxLength={150} value={f.name} onChange={e => setF(s => ({ ...s, name: e.target.value }))} placeholder={translatePortalText("Hull wash & deck detail")} /></div>
         <div className="grid grid-cols-2 gap-4">
           <div><label className="label">{translatePortalText("Category")}</label>
-            <select className="input" value={f.category} onChange={e => setF(s => ({ ...s, category: e.target.value }))}>
-              {SERVICE_CATEGORIES.map(c => <option key={c} value={c}>{translatePortalText(humanize(c))}</option>)}
+            <select className="input" value={category} onChange={e => setF(s => ({ ...s, category: e.target.value }))}>
+              {serviceCategories.active.map(c => <option key={c.key} value={c.key}>{marinaListName(c)}</option>)}
             </select>
           </div>
           <div><label className="label">{translatePortalText("Pricing")}</label>

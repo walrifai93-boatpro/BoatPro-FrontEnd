@@ -14,6 +14,7 @@ import { confirm } from '../../async'
 import { translatePortalText, translatePortalTemplate, isPortalArabic, formatPortalDate, formatPortalNumber, formatPortalPercent} from '../../i18n/runtime'
 import { adminApi, aiDocumentApi, fileUrl, type AdminBoatApproval, type AIDocument } from '../../api'
 import { AiDocumentVerificationModal } from '../../components/AiDocumentVerificationModal'
+import { fuelTypeName, useFuelTypes } from '../../shared/fuelTypes'
 
 const TABS = [
   { key: 'pending', label: 'Pending' },
@@ -64,6 +65,8 @@ export default function AdminBoatApprovals() {
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [detail, setDetail] = useState<AdminBoatApproval | null>(null)
+  // The shared fuel list, so a boat saved as `petrol` or `gasoline` (or an admin-added fuel) is named.
+  const fuelTypes = useFuelTypes()
   const [rejecting, setRejecting] = useState<AdminBoatApproval | null>(null)
   const [reason, setReason] = useState('')
   const [imgIdx, setImgIdx] = useState(0)
@@ -692,7 +695,7 @@ export default function AdminBoatApprovals() {
                   ['Engine Setup', detail.engine?.count ? `${formatPortalNumber(detail.engine.count)}× ${translatePortalText(detail.engine.type?.replace(/_/g, ' ') || 'Engine')}` : (translatePortalText(detail.engine?.type?.replace(/_/g, ' ') || '—'))],
                   ['Horsepower', detail.engine?.horsepowerHp ? `${formatPortalNumber(detail.engine.horsepowerHp)} ${translatePortalText('HP')}` : '—'],
                   ['Engine Make/Model', [detail.engine?.manufacturer, detail.engine?.model].filter(Boolean).join(' ') || '—'],
-                  ['Fuel Type', detail.engine?.fuelType ? translatePortalText(detail.engine.fuelType) : '—'],
+                  ['Fuel Type', detail.engine?.fuelType ? fuelTypeName(fuelTypes, detail.engine.fuelType) : '—'],
                   ['Engine Hours', detail.engine?.engineHours ? `${formatPortalNumber(detail.engine.engineHours)} ${translatePortalText('hrs')}` : '—'],
                   ['Fuel Tank Volume', detail.fuelCapacityL ? `${formatPortalNumber(detail.fuelCapacityL)} ${translatePortalText('L')}` : '—'],
                   ['Fresh Water Tank', detail.freshWaterCapacityL ? `${formatPortalNumber(detail.freshWaterCapacityL)} ${translatePortalText('L')}` : '—'],

@@ -785,10 +785,8 @@ export const uploadApi = {
 // ---------------------------------------------------------------------------
 // Marina + berth inventory
 // ---------------------------------------------------------------------------
-export type FacilityKey =
-  | 'fuel' | 'electricity' | 'water' | 'waste' | 'pumpout' | 'showers' | 'restrooms' | 'laundry'
-  | 'wifi' | 'restaurant' | 'cafe' | 'parking' | 'security' | 'cctv' | 'pool' | 'gym'
-  | 'supermarket' | 'boatlift' | 'crane' | 'customs' | 'prayer_room' | 'lounge';
+/** A key from the admin's facility list (`marinaListApi`, `shared/marinaLists`). */
+export type FacilityKey = string;
 
 export interface MarinaFacility {
   key: FacilityKey;
@@ -893,7 +891,8 @@ export interface ApiMarina {
 }
 
 export type SlotStatus = 'available' | 'reserved' | 'booked' | 'maintenance' | 'blocked';
-export type SlotCategory = 'standard' | 'premium' | 'superyacht' | 'catamaran' | 'day_dock';
+/** A key from the admin's berth-class list (`marinaListApi`, `shared/marinaLists`). */
+export type SlotCategory = string;
 
 export interface ApiPontoon {
   _id: string;
@@ -3500,6 +3499,41 @@ export type MaintenanceCategoryInput = Partial<Omit<MaintenanceCategory, 'builtI
   fields?: Partial<MaintenanceCategoryField>[]
 }
 
+// ── Marina lists (admin-managed: facilities, service categories, berth classes) ──
+export type MarinaListKind = 'facility' | 'service_category' | 'berth_class'
+export interface MarinaListEntry {
+  list: MarinaListKind
+  key: string
+  nameEn: string; nameAr: string
+  /** A facility's detail-line prompt, or a berth class's description. */
+  hintEn?: string; hintAr?: string
+  /** An Ionicons name from a fixed set; see `shared/marinaLists`. */
+  icon: string
+  sortOrder: number
+  /** Off: no longer offered for new picks; still named wherever it is stored. */
+  isActive: boolean
+  builtIn: boolean
+}
+/** How many records store the key: `marinas`/`registrations`, `services` or `berths`. */
+export interface AdminMarinaListEntry extends MarinaListEntry { usage?: Record<string, number> }
+export type MarinaListInput = {
+  nameEn?: string; nameAr?: string; hintEn?: string; hintAr?: string; icon?: string; isActive?: boolean
+}
+
+export const marinaListApi = {
+  /** Every list, switched-off entries flagged. Public. */
+  lists: () => get<Ok<{ lists: Record<MarinaListKind, MarinaListEntry[]> }>>('/marinas/lists'),
+  adminList: (list: MarinaListKind) => get<Ok<{ items: AdminMarinaListEntry[] }>>(`/admin-portal/marina-lists/${list}`),
+  create: (list: MarinaListKind, body: MarinaListInput & { nameEn: string; nameAr: string }) =>
+    post<Ok<{ item: MarinaListEntry }>>(`/admin-portal/marina-lists/${list}`, body),
+  update: (list: MarinaListKind, key: string, body: MarinaListInput) =>
+    patch<Ok<{ item: MarinaListEntry }>>(`/admin-portal/marina-lists/${list}/${encodeURIComponent(key)}`, body),
+  reorder: (list: MarinaListKind, keys: string[]) =>
+    post<Ok<{ items: MarinaListEntry[] }>>(`/admin-portal/marina-lists/${list}/reorder`, { keys }),
+  remove: (list: MarinaListKind, key: string) =>
+    del<Ok<{ deleted: string }>>(`/admin-portal/marina-lists/${list}/${encodeURIComponent(key)}`),
+}
+
 export const maintenanceCategoryApi = {
   /** Every category, deactivated ones flagged. Public. */
   list: () => get<Ok<{ categories: MaintenanceCategory[] }>>('/maintenance-portal/service-categories'),
@@ -4272,6 +4306,7 @@ export const adminPortalApi = {
    */
   users: (params?: Record<string, string | number | boolean | undefined>) => get<Ok<Paginated<AdminPortalUser> & { roleCounts: Record<string, number>; stats: Record<string, AdminUserStats>; details?: Record<string, AdminAccountDetails> }>>('/admin-portal/users', params),
   updateUser: (id: string, body: { isActive?: boolean; onboardingStatus?: string }) => patch<Ok<{ user: AdminPortalUser }>>(`/admin-portal/users/${id}`, body),
+  deleteUser: (id: string) => del<Ok<{ deleted: boolean; id: string }>>(`/admin-portal/users/${id}`),
   /** Sets the password and signs them out everywhere; `emailed` is whether BoatPro's own mail went out. */
   setUserPassword: (id: string, body: { password: string; emailToUser?: boolean }) =>
     post<Ok<{ id: string; emailed: boolean }>>(`/admin-portal/users/${id}/password`, body),
@@ -4983,7 +5018,8 @@ export const BOAT_CATEGORIES = ['sailing_boat', 'motorboat', 'yacht', 'jet_ski',
 export const BOAT_SERVICE_CATEGORIES = ['leisure', 'fishing', 'diving', 'water_taxi', 'water_sports', 'travel_recreation', 'dining'] as const;
 export const TRIP_PRICING_MODELS = ['hourly', 'per_person', 'package', 'per_ticket'] as const;
 export const ENGINE_TYPES = ['outboard', 'inboard', 'sterndrive', 'jet_drive', 'pod_drive', 'sail', 'sail_with_auxiliary', 'electric', 'hybrid'] as const;
-export const FUEL_TYPES = ['petrol', 'diesel', 'electric', 'hybrid', 'lpg', 'none'] as const;
+// Boat fuels are the admin-managed fuel list now: `useFuelTypes()` / `resolveFuelType()`
+// in shared/fuelTypes.ts (`petrol` resolves to `gasoline` there).
 
 /**
  * `exclusive` — one party takes the whole departure. `shared` — separate

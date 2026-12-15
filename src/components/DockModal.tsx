@@ -6,15 +6,9 @@ import { useMarina, humanize } from '../live'
 import { marinaApi, type ApiPontoon, type SlotCategory } from '../api'
 import { useLimitAwareAction, usePackageUsage } from '../shared/packageLimit'
 import { formatPortalNumber, translatePortalTemplate, translatePortalText } from '../i18n/runtime'
+import { marinaListHint, marinaListName, useMarinaList } from '../shared/marinaLists'
 
 
-const CATEGORIES: { value: SlotCategory; label: string; desc: string }[] = [
-  { value: 'standard', label: 'Standard', desc: 'Mono-hull up to 14m' },
-  { value: 'premium', label: 'Premium', desc: 'Prime location, deep draft' },
-  { value: 'superyacht', label: 'Superyacht', desc: 'Vessels > 24m LOA' },
-  { value: 'catamaran', label: 'Catamaran', desc: 'Wide beam berths' },
-  { value: 'day_dock', label: 'Day Dock', desc: 'Short-stay & transit' },
-]
 
 const POWER_OPTIONS = ['16A', '32A', '63A', '3-phase 125A']
 
@@ -72,7 +66,10 @@ export default function DockModal({
   const [description, setDescription] = useState('')
   const [generateBerths, setGenerateBerths] = useState(true)
   const [berthCount, setBerthCount] = useState(4)
-  const [category, setCategory] = useState<SlotCategory>('standard')
+  // '' until the operator picks: the admin's first switched-on berth class.
+  const [pickedCategory, setCategory] = useState<SlotCategory>('')
+  const berthClasses = useMarinaList('berth_class')
+  const category = pickedCategory || berthClasses.active[0]?.key || ''
   const [maxLength, setMaxLength] = useState<number | undefined>(12)
   const [maxBeam, setMaxBeam] = useState<number | undefined>(4.5)
   const [maxDraft, setMaxDraft] = useState<number | undefined>(2.5)
@@ -93,7 +90,7 @@ export default function DockModal({
       setDescription('')
       setGenerateBerths(true)
       setBerthCount(4)
-      setCategory('standard')
+      setCategory('')
       setMaxLength(12)
       setMaxBeam(4.5)
       setMaxDraft(2.5)
@@ -173,7 +170,7 @@ export default function DockModal({
         // cleared a box, so "no limit" silently became a 12 m LOA limit that
         // turned larger boats away from every berth on the dock.
         const specs = {
-          category,
+          category: category || undefined,
           maxLength,
           maxWidth: maxBeam,
           maxDepth: maxDraft,
@@ -346,22 +343,22 @@ export default function DockModal({
               <div>
                 <label className="label">{translatePortalText("Berth Category")}</label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {CATEGORIES.map(c => (
+                  {berthClasses.active.map(c => (
                     <button
-                      key={c.value}
+                      key={c.key}
                       type="button"
-                      onClick={() => setCategory(c.value)}
+                      onClick={() => setCategory(c.key)}
                       className={`rounded-xl p-2.5 text-left transition border ${
-                        category === c.value
+                        category === c.key
                           ? 'bg-ocean-50/80 border-ocean-400 ring-1 ring-ocean-400'
                           : 'bg-white border-slate-200 hover:border-slate-300'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-deep-900">{translatePortalText(c.label)}</span>
-                        {category === c.value && <Check size={14} className="text-ocean-600" />}
+                        <span className="text-xs font-bold text-deep-900" dir="auto">{marinaListName(c)}</span>
+                        {category === c.key && <Check size={14} className="text-ocean-600" />}
                       </div>
-                      <span className="text-[10px] text-slate-400 block mt-0.5">{translatePortalText(c.desc)}</span>
+                      <span className="text-[10px] text-slate-400 block mt-0.5" dir="auto">{marinaListHint(c)}</span>
                     </button>
                   ))}
                 </div>

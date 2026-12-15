@@ -54,6 +54,8 @@ export const ADMIN_ROUTE_ACCESS: Record<string, Rule> = {
   '/admin/customer/reviews': view('customer_reviews'),
   // How to use the console: every member, whatever they were granted.
   '/admin/training': { any: [] },
+  // Facilities, service categories, berth classes: what marinas list, so on the marina listings grant.
+  '/admin/marina/lists': view('marina.listings'),
   '/admin/boat/featured-listings': view('featured'),
   // The shape of what the vertical lists, so it rides on its listings grant.
   '/admin/maintenance/categories': view('maintenance.listings'),
