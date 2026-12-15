@@ -528,6 +528,7 @@ export interface ApiUser {
   avatar?: string;
   business?: {
     businessName?: string;
+    businessNameAr?: string;
     contactNumber?: string;
     address?: string;
     description?: string;
@@ -536,11 +537,15 @@ export interface ApiUser {
     latitude?: number;
     longitude?: number;
     vhfChannel?: string;
+    hasVatCertificate?: boolean;
   };
   onboarding?: {
-    status: 'incomplete' | 'pending' | 'approved' | 'rejected' | 'suspended';
+    status: 'incomplete' | 'pending' | 'pending_subscription_payment' | 'approved' | 'rejected' | 'suspended';
     providerType?: 'boat_provider' | 'marina_provider' | 'fuel_provider' | 'maintenance_provider';
     billingModel?: 'subscription' | 'commission';
+    subscriptionPackageId?: string;
+    commissionPackageId?: string;
+    subscriptionPaid?: boolean;
     commissionRate?: number;
     walletBalance?: number;
     rejectionReason?: string;
@@ -4316,10 +4321,19 @@ export const adminPortalApi = {
     role: string;
     providerKind?: 'standard' | 'scuba_diver';
     businessName?: string;
+    businessNameAr?: string;
+    contactNumber?: string;
+    address?: string;
+    description?: string;
+    hasVatCertificate?: boolean;
     city?: string;
     country?: string;
     isActive?: boolean;
     onboardingStatus?: 'approved' | 'pending' | 'incomplete';
+    billingModel?: 'subscription' | 'commission';
+    subscriptionPackageId?: string;
+    commissionPackageId?: string;
+    firstPeriod?: 'complimentary' | 'require_payment';
   }) => post<Ok<{ user: AdminPortalUser }>>('/admin-portal/users', body),
   updateUser: (id: string, body: {
     isActive?: boolean;
@@ -4330,8 +4344,17 @@ export const adminPortalApi = {
     role?: string;
     providerKind?: 'standard' | 'scuba_diver';
     businessName?: string;
+    businessNameAr?: string;
+    contactNumber?: string;
+    address?: string;
+    description?: string;
+    hasVatCertificate?: boolean;
     city?: string;
     country?: string;
+    billingModel?: 'subscription' | 'commission';
+    subscriptionPackageId?: string;
+    commissionPackageId?: string;
+    firstPeriod?: 'complimentary' | 'require_payment';
   }) => patch<Ok<{ user: AdminPortalUser }>>(`/admin-portal/users/${id}`, body),
   deleteUser: (id: string) => del<Ok<{ deleted: boolean; id: string }>>(`/admin-portal/users/${id}`),
   /** Sets the password and signs them out everywhere; `emailed` is whether BoatPro's own mail went out. */

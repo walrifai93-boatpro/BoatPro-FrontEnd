@@ -2,17 +2,17 @@ import React, { useEffect, useState, useMemo } from 'react'
 import { businessNameOf } from '../../utils/localizedName'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { Users, BadgeCheck, ShieldAlert, Plus, Download, Check, X, Eye, EyeOff, KeyRound, Ban, Trash2, Pencil, RefreshCw, Loader2 } from 'lucide-react'
+import { Users, BadgeCheck, ShieldAlert, Plus, Download, Check, X, Eye, EyeOff, KeyRound, Ban, Trash2, Pencil, RefreshCw, Loader2, AlertTriangle } from 'lucide-react'
 import { TableToolbar, useTableFilters, NoFilterMatches, TablePagination, type TableFiltersConfig } from '../../shared/TableFilters'
 import { money, type KycItem, avatar } from '../adminData'
 import { listingPhoto } from '../../images'
 import { PageWrap, toKycItem } from './_shared'
 import { Section, Modal, toast, Stars, Counter, Img, downloadCsv } from '../../ui'
 import { AdminHeader, ABadge } from '../adminUi'
-import { adminPortalApi, authApi, documentsApi, fileUrl, type AdminAccountDetails, type AdminPortalUser, type AdminUserStats, type AdminWorkerApproval, type ApiVendor, type ApiKycDocument } from '../../api'
+import { adminPortalApi, authApi, documentsApi, fileUrl, monetizationApi, type AdminAccountDetails, type AdminPortalUser, type AdminUserStats, type AdminWorkerApproval, type ApiVendor, type ApiKycDocument, type CommissionPackageData, type SubscriptionPackageData } from '../../api'
 import { roleCountsFrom, roleMeta, type RoleCount } from '../roleMeta'
 import { useAdminPermissions } from '../adminAccess'
-import { confirmAndRun, errorMessage } from '../../async'
+import { confirm, confirmAndRun, errorMessage } from '../../async'
 import { useAuth } from '../../auth'
 import { formatPortalDate, formatPortalNumber, formatPortalPercent, translatePortalText, translatePortalTemplate } from '../../i18n/runtime'
 import { label as plainLabel } from './risk/riskShared'
@@ -97,10 +97,39 @@ const mapUser = (u: AdminPortalUser, stats?: AdminUserStats, d?: AdminAccountDet
     deletedAt: u.deletedAt ?? null,
     addedByAdmin: !!u.createdBy,
     rawBusinessName: d?.business?.name ?? u.business?.businessName ?? '',
+    rawBusinessNameAr: u.business?.businessNameAr ?? '',
+    contactNumber: u.business?.contactNumber ?? '',
+    address: u.business?.address ?? '',
+    description: u.business?.description ?? '',
+    hasVatCertificate: !!u.business?.hasVatCertificate,
     city: d?.city ?? u.business?.city ?? '',
     rawCountry: d?.country ?? u.business?.country ?? '',
     providerKind: u.providerKind ?? 'standard',
     onboardingStatus: d?.business?.onboardingStatus ?? u.onboarding?.status ?? 'approved',
+    billingModel: d?.business?.billingModel ?? u.onboarding?.billingModel ?? '',
+    subscriptionPackageId: u.onboarding?.subscriptionPackageId ?? '',
+    commissionPackageId: u.onboarding?.commissionPackageId ?? '',
+    subscriptionPaid: !!u.onboarding?.subscriptionPaid,
+    missingFields: (() => {
+      if (!u.createdBy || u.deletedAt) return [] as string[]
+      const missing: string[] = []
+      const ph = d?.phone || u.phone || u.business?.contactNumber || ''
+      const cty = d?.city ?? u.business?.city ?? ''
+      const ctry = d?.country ?? u.business?.country ?? ''
+      if (!ph) missing.push('Phone')
+      if (!cty) missing.push('City')
+      if (!ctry) missing.push('Country')
+      if (PROVIDER_ROLE_KEYS.includes(roleKey)) {
+        const bName = d?.business?.name ?? u.business?.businessName ?? ''
+        const addr = u.business?.address ?? ''
+        const bModel = d?.business?.billingModel ?? u.onboarding?.billingModel ?? ''
+        const subId = u.onboarding?.subscriptionPackageId ?? ''
+        if (!bName) missing.push('Business name')
+        if (!addr) missing.push('Business address')
+        if (!bModel || (bModel === 'subscription' && !subId)) missing.push('Plan')
+      }
+      return missing
+    })(),
     avatar: fileUrl(u.avatar) || avatar(1),
     role: translatePortalText(roleMeta(roleKey).label),
     roleKey,
@@ -422,11 +451,47 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
   const [fRole, setFRole] = useState<string>('customer')
   const [fProviderKind, setFProviderKind] = useState<'standard' | 'scuba_diver'>('standard')
   const [fBusinessName, setFBusinessName] = useState('')
+  const [fBusinessNameAr, setFBusinessNameAr] = useState('')
+  const [fContactNumber, setFContactNumber] = useState('')
+  const [fAddress, setFAddress] = useState('')
+  const [fDescription, setFDescription] = useState('')
+  const [fHasVat, setFHasVat] = useState(false)
   const [fCity, setFCity] = useState('')
   const [fCountry, setFCountry] = useState('')
   const [fIsActive, setFIsActive] = useState(true)
   const [fOnboardingStatus, setFOnboardingStatus] = useState<'approved' | 'pending' | 'incomplete'>('approved')
+  const [fBillingModel, setFBillingModel] = useState<'skip' | 'commission' | 'subscription'>('skip')
+  const [fSubscriptionPackageId, setFSubscriptionPackageId] = useState('')
+  const [fCommissionPackageId, setFCommissionPackageId] = useState('')
+  const [fFirstPeriod, setFFirstPeriod] = useState<'complimentary' | 'require_payment'>('complimentary')
+  const [pkgCache, setPkgCache] = useState<Record<string, { sub: SubscriptionPackageData[]; comm: CommissionPackageData[] }>>({})
+  const [loadingPkgs, setLoadingPkgs] = useState(false)
   const [savingUser, setSavingUser] = useState(false)
+
+  useEffect(() => {
+    if (!userModalOpen || !PROVIDER_ROLE_KEYS.includes(fRole)) return
+    if (pkgCache[fRole]) return
+    let alive = true
+    setLoadingPkgs(true)
+    Promise.all([
+      monetizationApi.listSubscriptionPackages(fRole, true),
+      monetizationApi.listCommissionPackages(fRole, true),
+    ])
+      .then(([subRes, commRes]) => {
+        if (!alive) return
+        setPkgCache(prev => ({
+          ...prev,
+          [fRole]: { sub: subRes.data.packages || [], comm: commRes.data.packages || [] },
+        }))
+      })
+      .catch(() => {
+        if (alive) toast(translatePortalText('Could not load plans for this provider type'), 'warn')
+      })
+      .finally(() => { if (alive) setLoadingPkgs(false) })
+    return () => { alive = false }
+  }, [userModalOpen, fRole, pkgCache])
+
+  const rolePkgs = pkgCache[fRole] ?? { sub: [], comm: [] }
 
   const openCreateModal = () => {
     setEditingUser(null)
@@ -438,10 +503,19 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
     setFRole('customer')
     setFProviderKind('standard')
     setFBusinessName('')
+    setFBusinessNameAr('')
+    setFContactNumber('')
+    setFAddress('')
+    setFDescription('')
+    setFHasVat(false)
     setFCity('')
     setFCountry('')
     setFIsActive(true)
     setFOnboardingStatus('approved')
+    setFBillingModel('skip')
+    setFSubscriptionPackageId('')
+    setFCommissionPackageId('')
+    setFFirstPeriod('complimentary')
     setUserModalOpen(true)
   }
 
@@ -456,11 +530,20 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
     setFRole(u.roleKey === 'admin_team' ? 'admin' : (u.roleKey || 'customer'))
     setFProviderKind(u.providerKind === 'scuba_diver' ? 'scuba_diver' : 'standard')
     setFBusinessName(u.rawBusinessName || '')
+    setFBusinessNameAr(u.rawBusinessNameAr || '')
+    setFContactNumber(u.contactNumber || '')
+    setFAddress(u.address || '')
+    setFDescription(u.description || '')
+    setFHasVat(!!u.hasVatCertificate)
     setFCity(u.city || '')
     setFCountry(u.rawCountry || '')
     setFIsActive(!!u.isActive)
     const os = u.onboardingStatus
     setFOnboardingStatus(os === 'pending' || os === 'incomplete' ? os : 'approved')
+    setFBillingModel(u.billingModel === 'subscription' ? 'subscription' : u.billingModel === 'commission' ? 'commission' : 'skip')
+    setFSubscriptionPackageId(u.subscriptionPackageId || '')
+    setFCommissionPackageId(u.commissionPackageId || '')
+    setFFirstPeriod(u.subscriptionPaid ? 'complimentary' : 'require_payment')
     setUserModalOpen(true)
   }
 
@@ -755,6 +838,14 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                       {u.name}
                       {u.verified && <BadgeCheck size={13} className="shrink-0 text-emerald-500" />}
                       {u.addedByAdmin && <span className="shrink-0 rounded-full bg-ocean-50 px-2 py-0.5 text-[10px] font-bold text-ocean-700 ring-1 ring-ocean-200">{translatePortalText('Added by admin')}</span>}
+                      {u.missingFields?.length > 0 && (
+                        <span
+                          className="shrink-0 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 ring-1 ring-amber-200"
+                          title={translatePortalTemplate('Missing details: {{fields}}', { fields: u.missingFields.map((f: string) => translatePortalText(f)).join(', ') })}
+                        >
+                          <AlertTriangle size={10} /> {translatePortalText('Missing details')}
+                        </span>
+                      )}
                     </p>
                     <p className="truncate text-[11px] text-slate-400">{u.email} · {u.country}</p>
                   </div>
@@ -816,6 +907,25 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
               </div>
               <ABadge dot={sel.status === 'Active'}>{sel.status}</ABadge>
             </div>
+            {sel.addedByAdmin && sel.missingFields?.length > 0 && !sel.deleted && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-600" />
+                  <div>
+                    <p className="font-extrabold">{translatePortalText('Some user details are still missing')}</p>
+                    <p className="mt-0.5 text-amber-700">
+                      {translatePortalTemplate('Missing: {{fields}}', { fields: sel.missingFields.map((f: string) => translatePortalText(f)).join(', ') })}
+                    </p>
+                  </div>
+                </div>
+                {sel.id !== myId && (
+                  <button type="button" className="btn-ghost !bg-white !py-1.5 !text-xs !text-amber-800" onClick={() => openEditModal(sel)}>
+                    <Pencil size={12} /> {translatePortalText('Complete details')}
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
                 [translatePortalText('Bookings'), sel.bookings ? formatPortalNumber(sel.bookings) : '—'],
@@ -915,7 +1025,27 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
         open={userModalOpen}
         onClose={() => { if (!savingUser) setUserModalOpen(false) }}
         title={editingUser ? translatePortalTemplate('Edit {{name}}', { name: editingUser.name }) : translatePortalText('Add user')}
+        wide={PROVIDER_ROLE_KEYS.includes(fRole)}
       >
+        {(() => {
+          const isProv = PROVIDER_ROLE_KEYS.includes(fRole)
+          const missingFormDetails: string[] = []
+          if (!fPhone.trim() && !fContactNumber.trim()) missingFormDetails.push('Phone')
+          if (!fCity.trim()) missingFormDetails.push('City')
+          if (!fCountry.trim()) missingFormDetails.push('Country')
+          if (isProv) {
+            if (!fBusinessName.trim()) missingFormDetails.push('Business name')
+            if (!fAddress.trim()) missingFormDetails.push('Business address')
+            if (fBillingModel === 'skip' || (fBillingModel === 'subscription' && !fSubscriptionPackageId)) {
+              missingFormDetails.push('Plan')
+            }
+          }
+          const missingListText = missingFormDetails.map(f => translatePortalText(f)).join(', ')
+          const effectiveBillingModel =
+            fBillingModel === 'commission' || (fBillingModel === 'subscription' && fSubscriptionPackageId)
+              ? fBillingModel
+              : undefined
+          return (
         <form
           className="space-y-4"
           onSubmit={async (e) => {
@@ -926,7 +1056,17 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
             if (name.length < 2) { toast(translatePortalText('Name must be at least 2 characters'), 'warn'); return }
             if (!email || !email.includes('@')) { toast(translatePortalText('Enter a valid email address'), 'warn'); return }
             if (!editingUser && fPassword.length < 8) { toast(translatePortalText('Password must be at least 8 characters'), 'warn'); return }
-            const isProv = PROVIDER_ROLE_KEYS.includes(fRole)
+
+            if (missingFormDetails.length > 0) {
+              const proceed = await confirm({
+                title: editingUser ? 'Save with missing details?' : 'Create user with missing details?',
+                body: translatePortalTemplate('These details are still missing: {{fields}}. You can skip them now and edit this user later.', { fields: missingListText }),
+                confirmLabel: editingUser ? 'Save anyway' : 'Create anyway',
+                cancelLabel: 'Fill details',
+              })
+              if (!proceed) return
+            }
+
             setSavingUser(true)
             try {
               if (editingUser) {
@@ -937,12 +1077,33 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                   role: fRole,
                   providerKind: fRole === 'boat_provider' ? fProviderKind : undefined,
                   businessName: isProv ? fBusinessName.trim() : '',
+                  businessNameAr: isProv ? fBusinessNameAr.trim() : '',
+                  contactNumber: isProv ? fContactNumber.trim() : '',
+                  address: isProv ? fAddress.trim() : '',
+                  description: isProv ? fDescription.trim() : '',
+                  hasVatCertificate: isProv ? fHasVat : undefined,
                   city: fCity.trim(),
                   country: fCountry.trim(),
                   isActive: fIsActive,
-                  ...(isProv ? { onboardingStatus: fOnboardingStatus } : {}),
+                  ...(isProv
+                    ? {
+                        onboardingStatus: fOnboardingStatus,
+                        ...(effectiveBillingModel
+                          ? {
+                              billingModel: effectiveBillingModel,
+                              subscriptionPackageId: effectiveBillingModel === 'subscription' ? fSubscriptionPackageId : '',
+                              commissionPackageId: effectiveBillingModel === 'commission' ? fCommissionPackageId : '',
+                              ...(effectiveBillingModel === 'subscription' ? { firstPeriod: fFirstPeriod } : {}),
+                            }
+                          : {}),
+                      }
+                    : {}),
                 })
-                toast(translatePortalTemplate('{{name}} was updated', { name }))
+                toast(
+                  missingFormDetails.length > 0
+                    ? translatePortalTemplate('{{name}} was updated — reminder: some details are still missing', { name })
+                    : translatePortalTemplate('{{name}} was updated', { name })
+                )
               } else {
                 await adminPortalApi.createUser({
                   name,
@@ -952,12 +1113,33 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                   role: fRole,
                   providerKind: fRole === 'boat_provider' ? fProviderKind : undefined,
                   businessName: isProv && fBusinessName.trim() ? fBusinessName.trim() : undefined,
+                  businessNameAr: isProv && fBusinessNameAr.trim() ? fBusinessNameAr.trim() : undefined,
+                  contactNumber: isProv && fContactNumber.trim() ? fContactNumber.trim() : undefined,
+                  address: isProv && fAddress.trim() ? fAddress.trim() : undefined,
+                  description: isProv && fDescription.trim() ? fDescription.trim() : undefined,
+                  hasVatCertificate: isProv ? fHasVat : undefined,
                   city: fCity.trim() || undefined,
                   country: fCountry.trim() || undefined,
                   isActive: fIsActive,
-                  ...(isProv ? { onboardingStatus: fOnboardingStatus } : {}),
+                  ...(isProv
+                    ? {
+                        onboardingStatus: fOnboardingStatus,
+                        ...(effectiveBillingModel
+                          ? {
+                              billingModel: effectiveBillingModel,
+                              subscriptionPackageId: effectiveBillingModel === 'subscription' ? fSubscriptionPackageId : undefined,
+                              commissionPackageId: effectiveBillingModel === 'commission' && fCommissionPackageId ? fCommissionPackageId : undefined,
+                              ...(effectiveBillingModel === 'subscription' ? { firstPeriod: fFirstPeriod } : {}),
+                            }
+                          : {}),
+                      }
+                    : {}),
                 })
-                toast(translatePortalTemplate('{{name}} was added', { name }))
+                toast(
+                  missingFormDetails.length > 0
+                    ? translatePortalTemplate('{{name}} was added — reminder: complete missing details later', { name })
+                    : translatePortalTemplate('{{name}} was added', { name })
+                )
               }
               setUserModalOpen(false)
               setSel(null)
@@ -983,7 +1165,16 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="label">{translatePortalText('Role')} <span className="text-rose-500">*</span></label>
-              <select className="input" value={fRole} onChange={e => setFRole(e.target.value)}>
+              <select
+                className="input"
+                value={fRole}
+                onChange={e => {
+                  const next = e.target.value
+                  setFRole(next)
+                  setFSubscriptionPackageId('')
+                  setFCommissionPackageId('')
+                }}
+              >
                 {ADMIN_USER_ROLE_KEYS.filter(r => r !== 'admin' || isOwner).map(r => (
                   <option key={r} value={r}>{roleMeta(r).icon} {translatePortalText(roleMeta(r).label)}</option>
                 ))}
@@ -1031,20 +1222,34 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
           )}
 
           {PROVIDER_ROLE_KEYS.includes(fRole) && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="label">{translatePortalText('Business name')}</label>
-                <input className="input" value={fBusinessName} onChange={e => setFBusinessName(e.target.value)} placeholder={translatePortalText('e.g. Red Sea Charters')} maxLength={150} />
-              </div>
-              {fRole === 'boat_provider' ? (
+            <div className="space-y-3 rounded-2xl border border-slate-100 bg-sand/50 p-3.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {translatePortalText('Business & onboarding')}
+              </p>
+
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="label">{translatePortalText('Provider type')}</label>
-                  <select className="input" value={fProviderKind} onChange={e => setFProviderKind(e.target.value as 'standard' | 'scuba_diver')}>
-                    <option value="standard">{translatePortalText('Standard boat provider')}</option>
-                    <option value="scuba_diver">{translatePortalText('Scuba diving')}</option>
-                  </select>
+                  <label className="label">{translatePortalText('Business name')}</label>
+                  <input className="input" value={fBusinessName} onChange={e => setFBusinessName(e.target.value)} placeholder={translatePortalText('e.g. Red Sea Charters')} maxLength={150} />
                 </div>
-              ) : (
+                <div>
+                  <label className="label">{translatePortalText('Business name (Arabic)')}</label>
+                  <input className="input" dir="rtl" value={fBusinessNameAr} onChange={e => setFBusinessNameAr(e.target.value)} placeholder={translatePortalText('مثال: رحلات البحر الأحمر')} maxLength={150} />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="label">{translatePortalText('Business contact number')}</label>
+                  <input className="input" dir="ltr" value={fContactNumber} onChange={e => setFContactNumber(e.target.value)} placeholder={translatePortalText('Defaults to phone if blank')} maxLength={30} />
+                </div>
+                <div>
+                  <label className="label">{translatePortalText('Business address')}</label>
+                  <input className="input" value={fAddress} onChange={e => setFAddress(e.target.value)} placeholder={translatePortalText('e.g. Obhur North Marina')} maxLength={300} />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="label">{translatePortalText('Approval')}</label>
                   <select className="input" value={fOnboardingStatus} onChange={e => setFOnboardingStatus(e.target.value as 'approved' | 'pending' | 'incomplete')}>
@@ -1053,18 +1258,125 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
                     <option value="incomplete">{translatePortalText('Incomplete')}</option>
                   </select>
                 </div>
-              )}
-            </div>
-          )}
+                {fRole === 'boat_provider' ? (
+                  <div>
+                    <label className="label">{translatePortalText('Provider type')}</label>
+                    <select className="input" value={fProviderKind} onChange={e => setFProviderKind(e.target.value as 'standard' | 'scuba_diver')}>
+                      <option value="standard">{translatePortalText('Standard boat provider')}</option>
+                      <option value="scuba_diver">{translatePortalText('Scuba diving')}</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex items-end">
+                    <label className="flex w-full items-center gap-2.5 rounded-xl bg-white px-3.5 py-2.5 text-xs font-semibold text-deep-900 ring-1 ring-slate-200/80">
+                      <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={fHasVat} onChange={e => setFHasVat(e.target.checked)} />
+                      {translatePortalText('Has VAT certificate')}
+                    </label>
+                  </div>
+                )}
+              </div>
 
-          {fRole === 'boat_provider' && (
-            <div>
-              <label className="label">{translatePortalText('Approval')}</label>
-              <select className="input" value={fOnboardingStatus} onChange={e => setFOnboardingStatus(e.target.value as 'approved' | 'pending' | 'incomplete')}>
-                <option value="approved">{translatePortalText('Approved')}</option>
-                <option value="pending">{translatePortalText('Pending')}</option>
-                <option value="incomplete">{translatePortalText('Incomplete')}</option>
-              </select>
+              {fRole === 'boat_provider' && (
+                <label className="flex items-center gap-2.5 rounded-xl bg-white px-3.5 py-2.5 text-xs font-semibold text-deep-900 ring-1 ring-slate-200/80">
+                  <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={fHasVat} onChange={e => setFHasVat(e.target.checked)} />
+                  {translatePortalText('Has VAT certificate')}
+                </label>
+              )}
+
+              <div>
+                <label className="label">{translatePortalText('About the business')}</label>
+                <textarea className="input min-h-[64px]" value={fDescription} onChange={e => setFDescription(e.target.value)} placeholder={translatePortalText('Optional short description shown to customers')} maxLength={2000} />
+              </div>
+
+              <div className="space-y-2.5 border-t border-slate-200/70 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="label !mb-0">{translatePortalText('Plan & billing model')}</label>
+                  {loadingPkgs && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                      <Loader2 size={11} className="animate-spin" /> {translatePortalText('Loading plans…')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    ['skip', 'Skip for now'],
+                    ['commission', 'Commission'],
+                    ['subscription', 'Subscription'],
+                  ] as const).map(([model, label]) => (
+                    <button
+                      key={model}
+                      type="button"
+                      onClick={() => setFBillingModel(model)}
+                      className={`rounded-xl border px-3 py-2 text-start text-xs font-bold transition ${
+                        fBillingModel === model
+                          ? model === 'skip'
+                            ? 'border-amber-400 bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                            : 'border-emerald-500 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {translatePortalText(label)}
+                    </button>
+                  ))}
+                </div>
+
+                {fBillingModel === 'commission' && (
+                  <div>
+                    <label className="label">{translatePortalText('Commission plan')}</label>
+                    <select className="input" value={fCommissionPackageId} onChange={e => setFCommissionPackageId(e.target.value)}>
+                      <option value="">{translatePortalText('Platform default commission rate')}</option>
+                      {rolePkgs.comm.map(p => {
+                        const pid = p.id || p._id || ''
+                        const rateLabel = p.commissionType === 'fixed'
+                          ? `${money(p.fixedAmountSar ?? 0)} / ${translatePortalText('booking')}`
+                          : formatPortalPercent(p.commissionPercentage ?? 0)
+                        return <option key={pid} value={pid}>{p.name} — {rateLabel}</option>
+                      })}
+                    </select>
+                  </div>
+                )}
+
+                {fBillingModel === 'subscription' && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="label">{translatePortalText('Subscription plan')}</label>
+                      <select
+                        className="input"
+                        value={fSubscriptionPackageId}
+                        onChange={e => setFSubscriptionPackageId(e.target.value)}
+                      >
+                        <option value="">{translatePortalText('Choose a subscription plan…')}</option>
+                        {rolePkgs.sub.map(p => {
+                          const pid = p.id || p._id || ''
+                          const mo = p.durationMonths || 1
+                          return (
+                            <option key={pid} value={pid}>
+                              {p.name} — {money(p.price)} / {formatPortalNumber(mo)} {translatePortalText(mo === 1 ? 'month' : 'months')}
+                            </option>
+                          )
+                        })}
+                      </select>
+                      {!loadingPkgs && rolePkgs.sub.length === 0 && (
+                        <p className="mt-1 text-[11px] text-amber-600">
+                          {translatePortalText('No active subscription plans for this provider type. Create one in Packages & Pricing or switch to Commission.')}
+                        </p>
+                      )}
+                    </div>
+                    <div>
+                      <label className="label">{translatePortalText('First period')}</label>
+                      <select
+                        className="input"
+                        value={fFirstPeriod}
+                        onChange={e => setFFirstPeriod(e.target.value as 'complimentary' | 'require_payment')}
+                      >
+                        <option value="complimentary">{translatePortalText('Complimentary (active now, SAR 0)')}</option>
+                        <option value="require_payment">{translatePortalText('Require payment (provider pays)')}</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1084,6 +1396,15 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
             {translatePortalText('Account is active (can sign in)')}
           </label>
 
+          {missingFormDetails.length > 0 && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-800">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600" />
+              <p>
+                {translatePortalTemplate('Reminder — missing details ({{fields}}). You can still save now and fill them in later.', { fields: missingListText })}
+              </p>
+            </div>
+          )}
+
           {editingUser && (
             <p className="text-[11px] text-slate-400">
               {translatePortalText('To change this account’s password, use the key icon or the Passwords tab.')}
@@ -1100,6 +1421,8 @@ function UsersPage({ tab, setTab }: { tab: UsersTab; setTab: (t: UsersTab) => vo
             </button>
           </div>
         </form>
+          )
+        })()}
       </Modal>
     </PageWrap>
   )
