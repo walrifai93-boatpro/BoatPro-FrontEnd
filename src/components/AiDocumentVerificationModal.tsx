@@ -97,6 +97,25 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
   // A plain call, not `useMemo`: this runs after the `if (!isOpen) return null`
   // above, and a hook there crashes the modal the first time it opens. The work
   // is a few array walks over one document, so there is nothing to memoise.
+  // Strip legacy "Detected Label — " prefixes that earlier backend builds prepended to model notes.
+  const cleanAiNote = (raw?: string | null): string => {
+    if (!raw) return '';
+    return raw.replace(/^(Company Commercial Registration \(CR\)|Certificate of Registry|Vessel Commercial License|Marine Insurance Policy|Captain \/ Crew License|Radio \/ Station License|Marina Berth Agreement|National \/ Resident ID|Boat Document)\s*[—–-]\s*/i, '').trim();
+  };
+
+  const modelNoteText = (() => {
+    const fromAnalysis = cleanAiNote(doc.analysis?.notes);
+    if (fromAnalysis) return fromAnalysis;
+    const fromValidation = (doc.validation ?? []).find((v) => v.code === 'model_note' && v.message)?.message;
+    return cleanAiNote(fromValidation);
+  })();
+
+  const hasDocWarning =
+    (doc.validation ?? []).some((v) => v.severity === 'critical' || (v.severity === 'warning' && v.code !== 'model_note')) ||
+    doc.expiry?.status === 'expired' ||
+    doc.docType === 'unknown' ||
+    Boolean(doc.failureReason);
+
   const flagReasons = (() => {
     const out: { label: string; text: string }[] = [];
 
@@ -116,9 +135,12 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
 
     for (const issue of doc.validation ?? []) {
       if (issue.severity === 'info') continue;
+      if (issue.code === 'model_note' && modelNoteText) continue;
+      const expl = cleanAiNote(issue.explanation);
+      const showExpl = expl && expl !== modelNoteText;
       out.push({
-        label: issue.severity === 'critical' ? 'Contradiction:' : 'Check:',
-        text: translatePortalText(issue.explanation ? `${issue.message} ${issue.explanation}` : issue.message),
+        label: issue.severity === 'critical' ? 'Important:' : 'Check:',
+        text: translatePortalText(showExpl ? `${issue.message} ${expl}` : issue.message),
       });
     }
 
@@ -158,10 +180,6 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
         label: 'Legibility:',
         text: translatePortalText(`Only ${Math.round(legibility * 100)}% of the page could be read confidently.`),
       });
-    }
-
-    if (doc.analysis?.notes) {
-      out.push({ label: 'Note from the reading:', text: translatePortalText(doc.analysis.notes) });
     }
 
     return out;
@@ -217,10 +235,17 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
   };
 
   const formatDocType = (type: string) => {
+    if (!type || type === 'unknown') return 'Unrecognised Document';
     return type
       .replace(/_/g, ' ')
       .replace(/\b\w/g, (c) => c.toUpperCase());
   };
+
+  const modalTitle = doc.docType && doc.docType !== 'unknown'
+    ? formatDocType(doc.docType)
+    : doc.declaredType
+      ? formatDocType(doc.declaredType)
+      : 'Unrecognised Document';
 
   return (
     <div
@@ -236,7 +261,12 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-lg font-bold text-white">{translatePortalText(formatDocType(doc.docType || 'Document'))}</h3>
+                <h3 className="text-lg font-bold text-white">{translatePortalText(modalTitle)}</h3>
+                {doc.docType === 'unknown' && doc.declaredType && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-700/80 border border-slate-600 text-slate-200">
+                    {translatePortalText('Not matched')}
+                  </span>
+                )}
                 {isApproved && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
                     <CheckCircle2 className="w-3.5 h-3.5" /> {translatePortalText("AI Verified")}
@@ -265,9 +295,9 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            {/* AI Confidence Meter */}
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700">
-              <span className="text-xs text-slate-400 font-medium">{translatePortalText("AI Confidence:")}</span>
+            {/* AI Confidence / Readability Meter */}
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700" title={translatePortalText(hasDocWarning ? 'How clearly AI could read the text — not approval of the document.' : 'AI confidence score for this reading.')}>
+              <span className="text-xs text-slate-400 font-medium">{translatePortalText(hasDocWarning ? "OCR Readability:" : "AI Confidence:")}</span>
               {confidencePct == null ? (
                 <span className="text-xs font-bold text-slate-400">—</span>
               ) : (
@@ -275,12 +305,14 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
                   <div className="w-16 h-2 bg-slate-700 rounded-full overflow-hidden">
                     <div
                       className={`h-full rounded-full ${
-                        confidencePct >= 85 ? 'bg-emerald-400' : confidencePct >= 65 ? 'bg-amber-400' : 'bg-rose-400'
+                        hasDocWarning
+                          ? 'bg-amber-400'
+                          : confidencePct >= 85 ? 'bg-emerald-400' : confidencePct >= 65 ? 'bg-amber-400' : 'bg-rose-400'
                       }`}
                       style={{ width: `${confidencePct}%` }}
                     />
                   </div>
-                  <span className={`text-xs font-bold ${confidencePct >= 85 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  <span className={`text-xs font-bold ${hasDocWarning ? 'text-amber-300' : confidencePct >= 85 ? 'text-emerald-400' : 'text-amber-400'}`}>
                     {formatPortalPercent(confidencePct)}
                   </span>
                 </>
@@ -455,6 +487,20 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
                     </div>
                   )}
 
+                  {modelNoteText && (
+                    <div className={`p-3.5 rounded-xl border flex items-start gap-3 ${hasDocWarning ? 'bg-rose-950/35 border-rose-500/35' : 'bg-cyan-950/30 border-cyan-500/30'}`}>
+                      <Sparkles className={`w-5 h-5 shrink-0 mt-0.5 ${hasDocWarning ? 'text-rose-300' : 'text-cyan-300'}`} />
+                      <div className="min-w-0 flex-1">
+                        <h4 className={`text-xs font-bold ${hasDocWarning ? 'text-rose-200' : 'text-cyan-200'}`}>
+                          {translatePortalText(hasDocWarning ? 'AI assessment — please check this file' : 'AI summary')}
+                        </h4>
+                        <p className={`mt-1 text-xs leading-relaxed ${hasDocWarning ? 'text-rose-100/95' : 'text-slate-100'}`}>
+                          {translatePortalText(modelNoteText)}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   {isFlagged && (
                     <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/30 flex items-start gap-3">
                       <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
@@ -490,7 +536,11 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
                       <div>
                         <div className="text-xs text-slate-400">{translatePortalText("Expiry Date")}</div>
                         <div className="text-sm font-semibold text-white">
-                          {doc.expiry?.expiresAt ? formatPortalDate(doc.expiry.expiresAt) : translatePortalText('No Expiry / Lifetime')}
+                          {doc.expiry?.expiresAt
+                            ? formatPortalDate(doc.expiry.expiresAt)
+                            : doc.expiry?.status === 'unknown'
+                              ? translatePortalText('No expiry date found')
+                              : translatePortalText('No Expiry / Lifetime')}
                         </div>
                       </div>
                     </div>
