@@ -28,6 +28,7 @@ import { confirm } from '../../async'
 import { money } from '../../format'
 import { formatPortalNumber, formatPortalPercent, isPortalArabic, translatePortalText } from '../../i18n/runtime'
 import { adminApi, fileUrl, type AdminMaintShopApproval, type MaintenanceCategory } from '../../api'
+import { OwnerDocumentsPanel } from './OwnerDocumentsPanel'
 import { MaintCategoryIcon, maintCategoryName, maintCategoryOf, maintFieldLabel, shopCategoryKeys, useMaintCategories } from '../../shared/maintCategories'
 
 const TABS = [
@@ -556,6 +557,8 @@ export default function AdminMaintShopApprovals() {
                   </div>
                 </div>
               )}
+
+              <OwnerDocumentsPanel ownerId={detail.provider?._id} />
 
               <div className="flex flex-wrap gap-2 pt-1">
                 {!!detail.contactNumber && (

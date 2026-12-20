@@ -147,6 +147,9 @@ html[dir="rtl"] .animate-ticker { animation-name: ticker-rtl; }
   .btn-ghost {
     @apply inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-[13px] font-semibold text-deep-800 transition-all duration-200 hover:border-ocean-300 hover:bg-ocean-50 active:scale-95;
   }
+  .btn-secondary {
+    @apply inline-flex items-center gap-1.5 rounded-lg border border-ocean-300 bg-ocean-100 px-3.5 py-2 text-[13px] font-semibold text-ocean-700 transition-all duration-200 hover:border-ocean-400 hover:bg-ocean-200 hover:text-ocean-800 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100;
+  }
   .chip {
     @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold;
   }
@@ -364,6 +367,12 @@ body, .card, .input, .btn-ghost { transition: background-color 0.3s ease, border
   color: #dbe4f2;
 }
 .dark .btn-ghost:hover { background-color: rgba(27, 155, 191, 0.14); border-color: rgba(55, 184, 217, 0.45); }
+.dark .btn-secondary {
+  background-color: rgba(27, 155, 191, 0.16);
+  border-color: rgba(55, 184, 217, 0.4);
+  color: #7fd3ea;
+}
+.dark .btn-secondary:hover { background-color: rgba(27, 155, 191, 0.26); border-color: rgba(55, 184, 217, 0.65); color: #b4e6f4; }
 .dark .input {
   background-color: #101d33;
   border-color: rgba(148, 163, 184, 0.16);

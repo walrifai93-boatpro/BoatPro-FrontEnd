@@ -18,6 +18,7 @@ import { BilingualNote } from '../../components/BilingualNote'
 import { useBilingualPair } from '../../hooks/useBilingualPair'
 import { bankPayload, validateBankDetails, type BankDetailsErrors } from '../../utils/iban'
 import { canonicalField, localizedField, portalLocale, translatePortalText } from '../../i18n/runtime'
+import { readableFileName } from '../../shared/readableFileName'
 
 // ═════════════════════════════════════════════════════════════
 // Live Tracking
@@ -335,9 +336,9 @@ export function FuelMessages() {
                             ))}</span>
                           </span>
                         ) : m.type === 'file' ? (
-                          <span className="flex items-center gap-2 font-bold"><Paperclip size={13} /> {m.fileName ?? m.text}</span>
+                          <span className="flex items-center gap-2 font-bold"><Paperclip size={13} /> {readableFileName(m.fileName) || m.text}</span>
                         ) : m.type === 'image' ? (
-                          <span className="flex items-center gap-2 font-bold"><ImageIcon size={13} /> {m.fileName ?? 'photo'}</span>
+                          <span className="flex items-center gap-2 font-bold"><ImageIcon size={13} /> {readableFileName(m.fileName) || 'photo'}</span>
                         ) : m.text}
                         <p className={`mt-1 text-right text-[9px] font-bold ${isMine ? 'text-white/60' : 'text-slate-300'}`}>{shortTime(m.createdAt)}{isMine && translatePortalText(" ✓✓")}</p>
                       </div>

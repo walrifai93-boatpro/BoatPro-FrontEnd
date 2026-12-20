@@ -36,6 +36,7 @@ import { money } from '../../format';
 import { translatePortalText  , formatPortalDate, formatPortalNumber, formatPortalPercent, isPortalArabic} from '../../i18n/runtime'
 import { englishOf } from '../../hooks/useBilingualPair'
 import { adminApi, fileUrl, type AdminMarinaApproval } from '../../api';
+import { OwnerDocumentsPanel } from './OwnerDocumentsPanel';
 
 // "Approved", not "Approved & Live": an approved marina may since have been
 // unpublished by its owner or taken down from Marinas & Berths.
@@ -674,9 +675,10 @@ export default function AdminMarinaApprovals() {
 
             {/* Compliance & Legal Documents */}
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/60">
-              <div className="flex items-center justify-between mb-3">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h4 className="font-display text-xs font-black uppercase tracking-wider text-deep-900 dark:text-white flex items-center gap-1.5">
-                  <FileText size={14} className="text-teal-500" /> {translatePortalText(" Compliance & Verification Documents\n                ")}</h4>
+                  <FileText size={14} className="text-teal-500" /> {translatePortalText('Compliance & Verification Documents')}
+                </h4>
                 <span className="text-[11px] font-bold text-slate-400">
                   {formatPortalNumber(detail.complianceDocs?.length || 0)} {translatePortalText((detail.complianceDocs?.length || 0) === 1 ? 'document' : 'documents')}
                 </span>
@@ -725,6 +727,8 @@ export default function AdminMarinaApprovals() {
             </div>
 
             {/* Readiness Checklist Breakdown */}
+            <OwnerDocumentsPanel ownerId={detail.owner?._id} />
+
             {detail.completeness && (
               <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
                 <h4 className="font-display text-xs font-black uppercase tracking-wider text-deep-900 dark:text-white mb-3">

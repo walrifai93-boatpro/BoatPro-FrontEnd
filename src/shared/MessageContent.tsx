@@ -3,6 +3,7 @@ import { FileSpreadsheet, FileText, Paperclip, Mic, CornerDownRight, Download, L
 import { fileUrl, idOf, translateApi, type ApiMessage } from '../api'
 import { detectTextLanguage, formatPortalDate, formatPortalNumber, getPortalLanguage, isPortalArabic, translatePortalText } from '../i18n/runtime'
 import { AssistantMarkdown, stripMarkdown } from './AssistantMarkdown'
+import { readableFileName } from './readableFileName'
 
 /**
  * What a message actually contains, rendered once for every chat screen on the web.
@@ -64,7 +65,7 @@ export function messageKindLabel(type: ApiMessage['type'], fallback = ''): strin
 export function messagePreview(m: Pick<ApiMessage, 'type' | 'text' | 'fileName' | 'report'>): string {
   if (m.text) return m.text
   if (m.type === 'report') return `📊 ${translatePortalText(m.report?.label ?? 'Report')}`
-  if (m.type === 'file' && m.fileName) return `📎 ${m.fileName}`
+  if (m.type === 'file' && m.fileName) return `📎 ${readableFileName(m.fileName)}`
   return messageKindLabel(m.type, '')
 }
 
@@ -125,7 +126,7 @@ export function MessageContent({ m, mine }: { m: ApiMessage; mine: boolean }) {
         <a href={href} target="_blank" rel="noreferrer" className="block">
           <img
             src={href}
-            alt={m.fileName || translatePortalText('Photo')}
+            alt={readableFileName(m.fileName) || translatePortalText('Photo')}
             /* Capped rather than natural size: a portrait photo at full height
                pushes every other message out of the thread. */
             className="max-h-56 w-auto max-w-full rounded-lg object-cover"
@@ -149,7 +150,7 @@ export function MessageContent({ m, mine }: { m: ApiMessage; mine: boolean }) {
           )}
           <span className="min-w-0 flex-1">
             <span className={`block truncate text-[11.5px] font-bold ${strong}`}>
-              {m.fileName || messageKindLabel(m.type)}
+              {readableFileName(m.fileName) || messageKindLabel(m.type)}
             </span>
             <span className={`block text-[9.5px] ${muted}`}>
               {m.type === 'voice' && m.duration

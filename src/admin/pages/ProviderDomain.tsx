@@ -9,8 +9,9 @@ import {
 import {
   Sailboat, Anchor, Fuel, Wrench, Plus, Check, X, FileCheck2, Star, ShieldCheck, Ban,
   Eye, RotateCcw, TrendingUp, BadgeCheck, Gauge, Landmark, Percent, Ticket, CreditCard,
-  Sparkles, FileText, ExternalLink, AlertTriangle, Bell, AlertOctagon, Clock, BellRing,
+  Sparkles, FileText, ExternalLink, AlertTriangle, Bell, AlertOctagon, Clock, BellRing, MessageSquareText, Upload, Loader2,
 } from 'lucide-react'
+import { ProviderReminderModal, type ReminderTarget } from './ProviderReminderModal'
 import {
   money, AIMG,
   type Provider, type ABooking,
@@ -26,6 +27,8 @@ import { adminApi, adminPortalApi, documentsApi, aiDocumentApi, fileUrl, type Ad
 import { confirmAndRun } from '../../async'
 import { DocumentFindingList, DocumentFindingsSummary, type DocumentReview } from '../DocumentFindings'
 import { RequiredDocsChecklist } from './RequiredDocsChecklist'
+import { AdminBoatDetailsModal } from './AdminBoatDetailsModal'
+import { readableFileName } from '../../shared/readableFileName'
 import type { ApiApplicantDocChecklist } from '../../api'
 import { AiDocumentVerificationModal } from '../../components/AiDocumentVerificationModal'
 import { RequestReuploadModal } from '../../components/RequestReuploadModal'
@@ -199,7 +202,12 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
 
   // Approve needs no reason; reject requires one and shows it to the provider,
   // so both go through one dialog that only asks when it has to.
-  const verifyDoc = (docId: string, status: 'approved' | 'rejected') =>
+  //
+  // A row can be either a KYC upload (DocumentVerification) or a scan that only
+  // exists as an AI record — a boat wizard's registration, say. The server gives
+  // the latter its AI record's id as `_id`, and `/documents/:id/verify` knows no
+  // such document, so every approve on it failed. Those go to the AI review.
+  const verifyDoc = (docId: string, status: 'approved' | 'rejected', aiOnly = false) =>
     confirmAndRun({
       title: status === 'approved' ? 'Approve this document?' : 'Reject this document?',
       body:
@@ -214,11 +222,17 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
       busyLabel: status === 'approved' ? 'Approving...' : 'Rejecting...',
       danger: status === 'rejected',
       run: async (reason) => {
-        await adminApi.verifyDocument(docId, status, reason || undefined)
+        if (aiOnly) await aiDocumentApi.review(docId, status, reason || undefined)
+        else await adminApi.verifyDocument(docId, status, reason || undefined)
         if (detail) openDetail(detail)
       },
       success: status === 'approved' ? 'Document approved' : 'Document rejected',
-      error: status === 'approved' ? 'Could not approve the document. Please try again.' : 'Could not reject the document. Please try again.',
+      // The server's reason when it gave one ("Analysis has not finished…",
+      // "already been reviewed"): a bare "try again" hid the cause of this bug.
+      error: (e) =>
+        e instanceof Error && e.message
+          ? e.message
+          : status === 'approved' ? 'Could not approve the document. Please try again.' : 'Could not reject the document. Please try again.',
     })
 
   // The latest provider opened only — a slower answer for the one opened
@@ -226,6 +240,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
   const detailSeq = useRef(0)
   const openDetail = async (p: any) => {
     const seq = ++detailSeq.current
+    aiPollRef.current = 0
     setDetail(p); setRegistration(null); setRegDocs([]); setDocReview(null); setDocChecklist(null); setRegLoading(true); setRegError(null); setExpandedDocTypes({});
     try {
       const r = await adminApi.getRegistration(p._id || p.id)
@@ -243,6 +258,28 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
       if (seq === detailSeq.current) setRegLoading(false)
     }
   }
+
+  // Silently refresh while any freshly uploaded document has AI analysis queued.
+  const aiPollRef = useRef(0)
+  useEffect(() => {
+    const id = detail?._id || detail?.id
+    if (!id || regLoading || !regDocs.some((d) => d?.aiStatus === 'queued' || d?.aiStatus === 'processing') || aiPollRef.current >= 10) return
+    const seq = detailSeq.current
+    const timer = window.setTimeout(async () => {
+      aiPollRef.current += 1
+      try {
+        const r = await adminApi.getRegistration(id)
+        if (seq !== detailSeq.current) return
+        setRegistration(r.data.registration)
+        setRegDocs(relevantRegistrationDocs(r.data.documents, detail.role ?? `${cfg.slug}_provider`, r.data.documentChecklist))
+        setDocReview(r.data.documentReview ?? null)
+        setDocChecklist(r.data.documentChecklist ?? null)
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 4000)
+    return () => window.clearTimeout(timer)
+  }, [detail, regLoading, regDocs, cfg.slug])
 
   const load = useCallback(() => {
     const seq = ++loadSeq.current
@@ -372,6 +409,12 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
       : translatePortalTemplate(done ? '{{name}} approved' : '{{name}} reactivated', { name: p.name })
     return warning ? translatePortalTemplate('{{message}}. But their listing could not be created: {{reason}}', { message: base, reason: translatePortalText(warning) }) : base
   }
+
+  /** Who the documents / general reminder is going to; null when its window is closed. */
+  const [reminderTarget, setReminderTarget] = useState<ReminderTarget | null>(null)
+  const remindRow = (p: any) => setReminderTarget({ id: p.id, name: p.name, email: p.raw?.email })
+  // Deleted and deactivated accounts can no longer act on a reminder.
+  const canRemind = (p: any) => p.status !== 'Deleted by user' && p.status !== 'Blocked'
 
   const sendReminder = (p: any) =>
     confirmAndRun({
@@ -718,6 +761,9 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                     <button onClick={() => openDetail(p.raw)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px]" title={translatePortalText("Review and verify their documents")}><ShieldCheck size={12} /> {translatePortalText("Verify")}</button>
                     <button onClick={() => suspend(p)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px] !text-amber-600"><Ban size={12} /> {translatePortalText("Suspend")}</button>
                   </>)}
+                  {canRemind(p) && (
+                    <button onClick={() => remindRow(p)} className="grid h-8 w-8 place-items-center rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100" title={translatePortalText("Send a reminder (documents or anything else)")}><MessageSquareText size={13} /></button>
+                  )}
                   <button onClick={() => openDetail(p.raw)} className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText("Documents")}><FileCheck2 size={13} /></button>
                 </div>
               </div>
@@ -734,18 +780,23 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
       ) : (
         <div className="card overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
-            <div className="min-w-[1050px]">
-              <div className="grid grid-cols-[20fr_15fr_12fr_12fr_10fr_12fr_180px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            {/* Each row is its own grid, so every column has a floor (minmax) and
+                Actions is fixed wide enough for the longest set (Remind + 3 icons);
+                at 180px the Remind button spilled under the sticky shadow. */}
+            <div className="min-w-[1220px]">
+              <div className="grid grid-cols-[minmax(230px,2.2fr)_minmax(150px,1.3fr)_minmax(150px,1.3fr)_minmax(80px,0.7fr)_minmax(70px,0.6fr)_minmax(180px,1.2fr)_224px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 <span>{translatePortalText("Provider")}</span><span>{translatePortalText("Owner")}</span><span className="text-center">{translatePortalText("Plan")}</span><span className="text-right">{translatePortalText("Revenue")}</span><span className="text-center">{translatePortalText("Rating")}</span><span className="text-center">{translatePortalText("Status")}</span><span className="sticky end-0 z-[1] -my-3.5 bg-sand py-3.5 text-right">{translatePortalText("Actions")}</span>
               </div>
               {list.map((p, i) => (
                 <motion.div key={p.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
-                  className="grid grid-cols-[20fr_15fr_12fr_12fr_10fr_12fr_180px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0">
+                  className="grid grid-cols-[minmax(230px,2.2fr)_minmax(150px,1.3fr)_minmax(150px,1.3fr)_minmax(80px,0.7fr)_minmax(70px,0.6fr)_minmax(180px,1.2fr)_224px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-sand text-lg">{p.icon}</span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="truncate text-[13px] font-extrabold text-deep-900">{p.name}</p>
+                    <div className="min-w-0 flex-1">
+                      {/* Name on its own line: sharing a wrap row with the category
+                          chips squeezed it to "Arabian Pe…" and broke chips in two. */}
+                      <p className="truncate text-[13px] font-extrabold text-deep-900" title={p.name}>{p.name}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1 empty:hidden">
                         {p.isDiver ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-black text-sky-700 ring-1 ring-sky-300">
                             {translatePortalText("\n                            🤿 Scuba Diver\n                          ")}</span>
@@ -753,21 +804,21 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
                             {translatePortalText("\n                            ⛵ Boat Charter\n                          ")}</span>
                         ) : cfg.slug === 'maintenance' ? (
-                          (p.maintCategories as string[]).map((k) => <MaintCategoryBadge key={k} category={maintCategoryOf(k, maintCategories.all)} />)
+                          (p.maintCategories as string[]).map((k) => <MaintCategoryBadge key={k} category={maintCategoryOf(k, maintCategories.all)} className="whitespace-nowrap !text-[10px]" />)
                         ) : null}
                       </div>
                       {/* Was the raw database id — nothing an admin can read or search by. */}
-                      <p className="truncate text-[11px] text-slate-400">{formatPortalNumber(p.bookings)} {translatePortalText(p.bookings === 1 ? 'booking' : 'bookings')}{p.place ? ` · ${p.place}` : ''}</p>
+                      <p className="mt-1 truncate text-[11px] text-slate-400">{formatPortalNumber(p.bookings)} {translatePortalText(p.bookings === 1 ? 'booking' : 'bookings')}{p.place ? ` · ${p.place}` : ''}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 min-w-0">
                     <img src={p.avatar} className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-slate-200" />
-                    <span className="truncate">{p.owner}</span>{p.verified && <BadgeCheck size={12} className="shrink-0 text-emerald-500" />}
+                    <span className="truncate" title={p.owner}>{p.owner}</span>{p.verified && <BadgeCheck size={12} className="shrink-0 text-emerald-500" />}
                   </div>
                   {/* Capped and truncating: each row is its own grid, so a long plan
                       name ("Expand Your Bunkering Reach: …") took its full width and
                       squeezed Provider and Owner to nothing. */}
-                  <div className="flex items-center justify-center gap-1 whitespace-nowrap" title={packageTermMismatch(p.raw?.onboarding) ?? undefined}><ABadge truncate className="max-w-[14rem]">{p.plan}</ABadge>{packageTermMismatch(p.raw?.onboarding) && <AlertTriangle size={12} className="shrink-0 text-amber-500" />}</div>
+                  <div className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap" title={packageTermMismatch(p.raw?.onboarding) ?? undefined}><ABadge truncate className="max-w-full">{p.plan}</ABadge>{packageTermMismatch(p.raw?.onboarding) && <AlertTriangle size={12} className="shrink-0 text-amber-500" />}</div>
                   <div className="text-right text-[13px] font-extrabold text-deep-900 whitespace-nowrap">{p.revenue ? money(p.revenue) : '—'}</div>
                   <div className="text-center text-xs font-bold text-emerald-600 whitespace-nowrap" title={p.reviewCount ? translatePortalTemplate('{{count}} reviews', { count: formatPortalNumber(p.reviewCount) }) : undefined}>{p.rating ? `${formatPortalNumber(p.rating, { maximumFractionDigits: 1 })}★` : '—'}{p.reviewCount ? <span className="ms-1 text-[10px] font-semibold text-slate-400">({formatPortalNumber(p.reviewCount)})</span> : null}</div>
                   <div className="flex justify-center whitespace-nowrap">
@@ -799,10 +850,10 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                   </div>
                   <div className="sticky end-0 z-[1] flex justify-end gap-1.5 whitespace-nowrap bg-white ps-2 shadow-[-12px_0_12px_-12px_rgba(15,23,42,0.18)]">
                     {p.status === 'Pending' ? (<>
-                      <button onClick={() => approve(p)} disabled={!!checkingId} className="btn-admin !py-1.5 !px-2.5 !text-[11px] disabled:opacity-60"><Check size={12} /> {translatePortalText(checkingId === p.id ? 'Checking…' : 'Approve')}</button>
+                      <button onClick={() => approve(p)} disabled={!!checkingId} className="btn-admin shrink-0 !py-1.5 !px-2.5 !text-[11px] disabled:opacity-60"><Check size={12} /> {translatePortalText(checkingId === p.id ? 'Checking…' : 'Approve')}</button>
                       <button onClick={() => reject(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={translatePortalText("Reject")}><X size={13} /></button>
                     </>) : p.status === 'Awaiting Payment' ? (<>
-                      <button onClick={() => sendReminder(p)} className="btn-admin !py-1.5 !px-2.5 !text-[11px] !bg-amber-600 !hover:bg-amber-700" title={translatePortalText("Send payment reminder")}><Bell size={12} /> {translatePortalText("Remind")}</button>
+                      <button onClick={() => sendReminder(p)} className="btn-admin shrink-0 !py-1.5 !px-2.5 !text-[11px]" title={translatePortalText("Send payment reminder")}><Bell size={12} /> {translatePortalText("Remind")}</button>
                       <button onClick={() => reject(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100" title={translatePortalText("Reject")}><X size={13} /></button>
                     </>) : p.status === 'Rejected' || p.status === 'Incomplete' ? (
                       <span className="text-[11px] font-semibold text-slate-400">{translatePortalText(p.status === 'Rejected' ? 'Waiting for them to apply again' : 'Not submitted')}</span>
@@ -822,6 +873,9 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                       <button onClick={() => openDetail(p.raw)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100" title={translatePortalText("Review and verify their documents")}><ShieldCheck size={13} /></button>
                       <button onClick={() => suspend(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 hover:bg-amber-100" title={translatePortalText("Suspend")}><Ban size={13} /></button>
                     </>)}
+                    {canRemind(p) && (
+                      <button onClick={() => remindRow(p)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100" title={translatePortalText("Send a reminder (documents or anything else)")}><MessageSquareText size={13} /></button>
+                    )}
                     <button onClick={() => openDetail(p.raw)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200" title={translatePortalText("Documents")}><FileCheck2 size={13} /></button>
                   </div>
                 </motion.div>
@@ -879,7 +933,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                     onClick={() => sendReminder({ id: detail._id || detail.id, name: businessNameOf(detail.business) || detail.name, owner: detail.name, raw: detail })}
                     className="btn-admin !py-1.5 !px-3 !text-xs !bg-amber-600 hover:!bg-amber-700 shrink-0"
                   >
-                    <Bell size={13} className="me-1" /> {translatePortalText("Send Reminder")}
+                    <Bell size={13} className="me-1" /> {translatePortalText("Subscription reminder")}
                   </button>
                 }
               />
@@ -977,14 +1031,39 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
               
               return (
                 <div className="space-y-3 border-t border-slate-100 pt-4">
+                  {/* The documents / anything-else reminder, beside what it is
+                      about. The plan panel above keeps the subscription one. */}
+                  {!detail.deletedAt && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-sky-50 px-3 py-2">
+                      <span className="text-[12px] font-semibold text-sky-800">{translatePortalText('Need something from this provider?')}</span>
+                      <button
+                        onClick={() => setReminderTarget({ id: detail._id || detail.id, name: businessNameOf(detail.business) || detail.name, email: detail.email })}
+                        className="btn-admin !py-1.5 !px-3 !text-xs !bg-sky-600 hover:!bg-sky-700 shrink-0"
+                      >
+                        <MessageSquareText size={13} className="me-1" /> {translatePortalText('Send reminder')}
+                      </button>
+                    </div>
+                  )}
                   {/* `detail` is the API record, which has no `isDiver` — that is
                       on the directory row — so divers were shown a checklist of
                       documents they never owe. */}
-                  {detail.providerKind !== 'scuba_diver' && <RequiredDocsChecklist checklist={docChecklist} />}
+                  {detail.providerKind !== 'scuba_diver' && (
+                    <RequiredDocsChecklist
+                      checklist={docChecklist}
+                      ownerId={detail._id || detail.id}
+                      onUploaded={() => openDetail(detail)}
+                    />
+                  )}
                   <DocumentFindingsSummary review={docReview} />
-                  <div className="flex items-center justify-between">
-                    <p className="label">{translatePortalText("Verification Documents")} ({formatPortalNumber(regDocs.length)})</p>
-                    <span className="text-[11px] font-bold text-slate-400">{formatPortalNumber(docTypes.length)} {translatePortalText("types submitted")}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <p className="label !mb-0">{translatePortalText("Verification Documents")} ({formatPortalNumber(regDocs.length)})</p>
+                      <span className="text-[11px] font-bold text-slate-400">{formatPortalNumber(docTypes.length)} {translatePortalText("types submitted")}</span>
+                    </div>
+                    <AdminProviderDocUploadButton
+                      ownerId={detail._id || detail.id}
+                      onUploaded={() => openDetail(detail)}
+                    />
                   </div>
                   <div className="space-y-3">
                     {docTypes.map(type => {
@@ -1010,7 +1089,7 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                                   <ABadge dot={latest.status === 'approved'}>{translatePortalText(latest.status.replace(/_/g, ' '))}</ABadge>
                                 </div>
                                 <p className="text-[11px] text-slate-400 truncate">
-                                  {latest.fileName || translatePortalText('Document upload')} {latest.uploadedAt ? `· ${formatPortalDate(new Date(latest.uploadedAt))}` : ''}
+                                  {readableFileName(latest.fileName) || translatePortalText('Document upload')} {latest.uploadedAt ? `· ${formatPortalDate(new Date(latest.uploadedAt))}` : ''}
                                 </p>
                               </div>
                             </div>
@@ -1035,10 +1114,15 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                                   <Sparkles size={12} /> {translatePortalText("Inspect AI")}
                                 </button>
                               )}
-                              {latest.status === 'pending' && (
+                              {latest.status === 'pending' && (() => {
+                                // Same test as Provider approvals: an AI-only row carries its AI record's id as `_id`.
+                                const aiOnly = !!latest.aiDocumentId && latest._id === latest.aiDocumentId
+                                return (
                                 <>
-                                  <button onClick={() => verifyDoc(latest._id, 'approved')} className="btn-admin !py-1 !px-2.5 !text-[11px]"><Check size={12} /> {translatePortalText(" Approve")}</button>
-                                  {/* Neither approve nor reject: reopens the step with a reason. */}
+                                  <button onClick={() => verifyDoc(latest._id, 'approved', aiOnly)} className="btn-admin !py-1 !px-2.5 !text-[11px]"><Check size={12} /> {translatePortalText(" Approve")}</button>
+                                  {/* Neither approve nor reject: reopens the step with a reason.
+                                      Only a registration upload can be asked for again. */}
+                                  {!aiOnly && (
                                   <button
                                     onClick={() => setReuploadFor({ id: latest._id, label: latest.label || translatePortalText(latest.docType.replace(/_/g, ' ')), provider: businessNameOf(detail?.business) || detail?.name })}
                                     className="btn-ghost !py-1 !px-2.5 !text-[11px] !text-amber-600 border border-amber-200 bg-white hover:!bg-amber-50"
@@ -1046,9 +1130,11 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
                                   >
                                     <BellRing size={12} /> {translatePortalText("Ask again")}
                                   </button>
-                                  <button onClick={() => verifyDoc(latest._id, 'rejected')} className="btn-ghost !py-1 !px-2 !text-[11px] !text-rose-500 hover:!bg-rose-50"><X size={12} /></button>
+                                  )}
+                                  <button onClick={() => verifyDoc(latest._id, 'rejected', aiOnly)} className="btn-ghost !py-1 !px-2 !text-[11px] !text-rose-500 hover:!bg-rose-50"><X size={12} /></button>
                                 </>
-                              )}
+                                )
+                              })()}
                               {history.length > 0 && (
                                 <button onClick={() => toggleDocHistory(type)} className="btn-ghost !py-1 !px-2 !text-[11px]">
                                   {formatPortalNumber(history.length)} {translatePortalText("Past")} <Eye size={11} />
@@ -1147,6 +1233,9 @@ export function ProviderDirectory({ cfg }: { cfg: DomainCfg }) {
           </div>
         )}
       </Modal>
+
+      {/* Documents / anything-else reminder — after the detail modal, so it opens on top of it. */}
+      <ProviderReminderModal target={reminderTarget} onClose={() => setReminderTarget(null)} />
 
       {/* Ask the provider for one document again — see RequestReuploadModal. */}
       {reuploadFor && (
@@ -1303,6 +1392,7 @@ function boatTripsLabel(b: any): string {
 export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
   const [view, setView] = useState<'card' | 'table'>('table')
   const [items, setItems] = useState<any[]>([])
+  const [selectedBoat, setSelectedBoat] = useState<any | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   // The API pages at 100. Only the first page was ever read, with nothing to
@@ -1331,7 +1421,13 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
     try {
       const pages = await Promise.all(Array.from({ length: upTo }, (_, i) => adminPortalApi.listings({ type: typeParam, limit: 100, page: i + 1, ...maintFilters })))
       if (seq !== loadSeq.current) return
-      setItems(pages.flatMap(r => r.data.items))
+      const loaded = pages.flatMap(r => r.data.items)
+      setItems(loaded)
+      setSelectedBoat((prev: any | null) => {
+        if (!prev) return null
+        const prevId = String(prev.id || prev._id || '')
+        return loaded.find((x: any) => String(x.id || x._id || '') === prevId) ?? prev
+      })
       setTotal(pages[0]?.data.pagination?.total ?? 0)
       setPage(upTo)
     } catch (e) {
@@ -1453,6 +1549,14 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                 <div className="text-xs font-bold text-deep-900">{boatTripsLabel(b)}</div>
                 <div className="text-[11px] text-slate-400">{b.rating ? `${formatPortalNumber(b.rating, { maximumFractionDigits: 1 })}★${b.reviewCount ? ` (${formatPortalNumber(b.reviewCount)})` : ''}` : translatePortalText('No ratings yet')}</div>
                 <div className="ms-auto flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBoat(b)}
+                    className="btn-ghost !py-1.5 !px-2.5 !text-[11px]"
+                    title={translatePortalText('View boat details and documents')}
+                  >
+                    <Eye size={13} /> {translatePortalText('Details')}
+                  </button>
                   <ListingActions state={state} onListed={(on) => setBoatStatus(b, on ? 'active' : 'out_of_service')} reviewPath="/admin/boat/approvals" busy={!!busyId} hideHint="Hide this boat from customers" />
                 </div>
               </div>
@@ -1464,18 +1568,27 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
       {cfg.kind === 'Boat' && items.length > 0 && view === 'table' && (
         <div className="card overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
-            <div className="min-w-[1000px]">
-              <div className="grid grid-cols-[20fr_15fr_10fr_12fr_10fr_12fr_150px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="min-w-[1060px]">
+              <div className="grid grid-cols-[20fr_15fr_10fr_12fr_10fr_12fr_210px] items-center gap-4 border-b border-slate-100 bg-sand px-5 py-3.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 <span>{translatePortalText("Boat")}</span><span>{translatePortalText("Provider")}</span><span className="text-center">{translatePortalText("Length")}</span><span className="text-right">{translatePortalText("Trips")}</span><span className="text-center">{translatePortalText("Rating")}</span><span className="text-center">{translatePortalText("Status")}</span><span className="text-right">{translatePortalText("Actions")}</span>
               </div>
               {items.map((b, i) => {
                 const state = boatListingState(b)
                 return (
                 <motion.div key={b.id || b._id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
-                  className="grid grid-cols-[20fr_15fr_10fr_12fr_10fr_12fr_150px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0">
+                  className="grid grid-cols-[20fr_15fr_10fr_12fr_10fr_12fr_210px] items-center gap-4 border-b border-slate-50 px-5 py-4 transition hover:bg-sand/70 last:border-b-0">
                   <div className="flex items-center gap-3 min-w-0">
                     <Img src={b.images?.[0] || listingPhoto(b.name, 'boat')} className="h-10 w-10 shrink-0 rounded-xl object-cover ring-1 ring-slate-200" />
-                    <div className="min-w-0"><p className="truncate text-[13px] font-extrabold text-deep-900">{b.name}</p>{b.category && <p className="truncate text-[11px] text-slate-400">{translatePortalText(b.category)}</p>}</div>
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBoat(b)}
+                        className="block truncate text-left text-[13px] font-extrabold text-deep-900 hover:text-sky-600 transition"
+                      >
+                        {b.name}
+                      </button>
+                      {b.category && <p className="truncate text-[11px] text-slate-400">{translatePortalText(b.category)}</p>}
+                    </div>
                   </div>
                   <div className="truncate text-xs font-semibold text-slate-600">{providerName(b.providerId)}</div>
                   <div className="text-center text-xs text-slate-500 whitespace-nowrap">{b.lengthFt ? `${formatPortalNumber(b.lengthFt)} ${translatePortalText('ft')}` : '—'}</div>
@@ -1483,6 +1596,14 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
                   <div className="text-center text-xs font-bold text-emerald-600 whitespace-nowrap">{b.rating ? `${formatPortalNumber(b.rating, { maximumFractionDigits: 1 })}★` : '—'}{b.reviewCount ? <span className="ms-1 text-[10px] font-semibold text-slate-400">({formatPortalNumber(b.reviewCount)})</span> : null}</div>
                   <div className="flex justify-center whitespace-nowrap"><ABadge dot={state !== 'Listed'}>{translatePortalText(state)}</ABadge></div>
                   <div className="flex justify-end gap-1.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBoat(b)}
+                      className="btn-ghost !py-1.5 !px-2.5 !text-[11px]"
+                      title={translatePortalText('View boat details and documents')}
+                    >
+                      <Eye size={13} /> {translatePortalText('Details')}
+                    </button>
                     <ListingActions state={state} onListed={(on) => setBoatStatus(b, on ? 'active' : 'out_of_service')} reviewPath="/admin/boat/approvals" busy={!!busyId} hideHint="Hide this boat from customers" />
                   </div>
                 </motion.div>
@@ -1686,7 +1807,114 @@ export function ProviderListings({ cfg }: { cfg: DomainCfg }) {
         </div>
       )}
       {!loadError && <LoadMore shown={items.length} total={total} busy={moreLoading} noun="listings" onMore={() => { setMoreLoading(true); load(page + 1) }} />}
+      {cfg.kind === 'Boat' && (
+        <AdminBoatDetailsModal
+          boat={selectedBoat}
+          onClose={() => setSelectedBoat(null)}
+          onRefresh={() => load(page)}
+        />
+      )}
     </PageWrap>
+  )
+}
+
+const PROVIDER_DOC_OPTIONS = [
+  { key: 'national_id', label: 'National ID' },
+  { key: 'iqama', label: 'Iqama (residency ID)' },
+  { key: 'commercial_registration', label: 'Commercial Registration (CR)' },
+  { key: 'vat_certificate', label: 'VAT certificate' },
+  { key: 'national_address', label: 'National Address' },
+  { key: 'captain_license', label: 'Captain licence' },
+  { key: 'boat_registration', label: 'Boat registration' },
+  { key: 'boat_license', label: 'Boat licence' },
+  { key: 'unknown', label: 'Other / custom document' },
+] as const
+
+export function AdminProviderDocUploadButton({
+  ownerId,
+  onUploaded,
+}: {
+  ownerId: string
+  onUploaded: () => Promise<void> | void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [open, setOpen] = useState(false)
+  const [docType, setDocType] = useState<string>('commercial_registration')
+  const [customLabel, setCustomLabel] = useState('')
+  const [uploading, setUploading] = useState(false)
+
+  const handleFile = async (file: File) => {
+    if (!ownerId || uploading) return
+    setUploading(true)
+    try {
+      const label = docType === 'unknown' ? (customLabel.trim() || file.name) : undefined
+      await adminApi.uploadProviderDocument(ownerId, docType, file, { autoApprove: true, label })
+      toast(translatePortalText('Document uploaded — AI is checking it in the background'), 'success')
+      setCustomLabel('')
+      setOpen(false)
+      await onUploaded()
+    } catch (e) {
+      toast(translatePortalText(e instanceof Error ? e.message : 'Upload failed'), 'warn')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {open && (
+        <>
+          <select
+            className="input !w-auto !py-1 !px-2 text-[11px]"
+            value={docType}
+            onChange={(e) => setDocType(e.target.value)}
+          >
+            {PROVIDER_DOC_OPTIONS.map((o) => (
+              <option key={o.key} value={o.key}>{translatePortalText(o.label)}</option>
+            ))}
+          </select>
+          {docType === 'unknown' && (
+            <input
+              type="text"
+              className="input !w-40 !py-1 !px-2 text-[11px]"
+              value={customLabel}
+              onChange={(e) => setCustomLabel(e.target.value)}
+              placeholder={translatePortalText('Document name…')}
+            />
+          )}
+        </>
+      )}
+      <input
+        ref={inputRef}
+        type="file"
+        accept="application/pdf,image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (file) void handleFile(file)
+        }}
+      />
+      <button
+        type="button"
+        disabled={uploading}
+        onClick={() => (open ? inputRef.current?.click() : setOpen(true))}
+        className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-700 transition hover:bg-sky-100 disabled:opacity-50"
+      >
+        {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+        <span>{translatePortalText(open ? (uploading ? 'Uploading…' : 'Choose file') : 'Add document')}</span>
+      </button>
+      {open && !uploading && (
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          aria-label={translatePortalText('Cancel')}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </div>
   )
 }
 

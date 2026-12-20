@@ -1,0 +1,1 @@
+import{bA as t}from"./index-C8yY_p4B.js";const o={list:async()=>(await t.list({limit:100,kind:"service"})).data.items,create:e=>t.create(e),update:(e,a)=>t.update(e,a),remove:e=>t.remove(e),redemptions:async e=>(await t.redemptions(e)).data.items};export{o};

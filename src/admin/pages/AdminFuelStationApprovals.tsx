@@ -13,6 +13,7 @@ import { Modal, toast, Counter, CardGridSkeleton } from '../../ui'
 import { confirm } from '../../async'
 import { translatePortalText  , formatPortalDate, formatPortalNumber, isPortalArabic} from '../../i18n/runtime'
 import { adminPortalApi, fileUrl } from '../../api'
+import { OwnerDocumentsPanel } from './OwnerDocumentsPanel'
 
 // Drafts too: they had a count and no tab, so a draft could only be found by
 // scrolling "All Stations". A station saved before approvals existed is a
@@ -537,7 +538,7 @@ export default function AdminFuelStationApprovals() {
             {/* Licenses */}
             {detail.licenses && detail.licenses.length > 0 && (
               <div>
-                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 mb-2">{translatePortalText("Licenses & Certifications")}</p>
+                <p className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">{translatePortalText('Licenses & Certifications')}</p>
                 <div className="space-y-2">
                   {detail.licenses.map((lic: any, idx: number) => (
                     <div key={idx} className="rounded-xl border border-slate-100 p-3 text-xs bg-white flex items-center justify-between">
@@ -558,6 +559,8 @@ export default function AdminFuelStationApprovals() {
                 </div>
               </div>
             )}
+
+            <OwnerDocumentsPanel ownerId={detail.provider?._id || detail.provider?.id} />
 
             {/* Modal Actions */}
             <div className="flex gap-2 pt-4 border-t border-slate-100 justify-end">

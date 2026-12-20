@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   CheckCircle2,
@@ -23,6 +23,7 @@ import {
   FileCheck
 } from 'lucide-react';
 import { AIDocument, aiDocumentApi, fileUrl } from '../api';
+import { readableFileName } from '../shared/readableFileName';
 import { formatPortalDate, formatPortalNumber, formatPortalPercent, localizedEnum, translatePortalText } from '../i18n/runtime';
 
 interface AiDocumentVerificationModalProps {
@@ -55,7 +56,23 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
   const [showRejectForm, setShowRejectForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  // Escape closes, like every other dialog in the portal. Registered before the
+  // early return so the hook order never changes between renders.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, submitting, onClose]);
+
   if (!isOpen || !doc) return null;
+
+  // Uploads from phones arrive as percent-encoded names (an Arabic filename is
+  // one unbroken line of %D8%A8…). Unbroken, it pushed the close button out of
+  // the header and off the screen, leaving no way out of the dialog.
+  const displayFileName = readableFileName(doc.fileName);
 
   // No invented confidence: a reading without one used to show 85% (and each
   // field 90%), which looked like a strong AI verdict nobody had produced.
@@ -206,16 +223,19 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
   };
 
   return (
-    <div className="portal-dark-workspace fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
+    <div
+      className="portal-dark-workspace fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={(e) => { if (e.target === e.currentTarget && !submitting) onClose(); }}
+    >
       <div className="relative w-full max-w-6xl h-[90vh] bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-slate-100">
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/90">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
+        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-slate-800 bg-slate-900/90">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="shrink-0 p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
               <Sparkles className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-lg font-bold text-white">{translatePortalText(formatDocType(doc.docType || 'Document'))}</h3>
                 {isApproved && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
@@ -238,13 +258,13 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-400">
-                {translatePortalText("Uploaded ")}{doc.createdAt ? formatPortalDate(doc.createdAt, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : translatePortalText('Recently')} {translatePortalText("• Filename: ")}{doc.fileName || translatePortalText('No filename')}
+              <p className="text-xs text-slate-400 truncate" title={displayFileName || undefined}>
+                {translatePortalText("Uploaded ")}{doc.createdAt ? formatPortalDate(doc.createdAt, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : translatePortalText('Recently')} {translatePortalText("• Filename: ")}{displayFileName || translatePortalText('No filename')}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 shrink-0">
             {/* AI Confidence Meter */}
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700">
               <span className="text-xs text-slate-400 font-medium">{translatePortalText("AI Confidence:")}</span>
@@ -268,8 +288,11 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
             </div>
 
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              aria-label={translatePortalText('Close')}
+              title={translatePortalText('Close')}
+              className="p-2 rounded-xl border border-slate-700 bg-slate-800/80 text-slate-200 hover:text-white hover:bg-slate-700 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -770,6 +793,15 @@ export const AiDocumentVerificationModal: React.FC<AiDocumentVerificationModalPr
                       : `${translatePortalText('Document cannot be approved while its AI status is “')}${localizedEnum(doc.status)}${translatePortalText('”.')}`}
                 </div>
               )}
+              {/* Always a way out at the bottom too, where the reviewer's eye ends. */}
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={submitting}
+                className="w-full py-2 rounded-xl border border-slate-700 bg-transparent hover:bg-slate-800 text-slate-300 hover:text-white font-semibold text-xs transition-colors"
+              >
+                {translatePortalText('Close')}
+              </button>
             </div>
           </div>
         </div>

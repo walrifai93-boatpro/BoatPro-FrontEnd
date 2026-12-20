@@ -7,10 +7,12 @@ import { PageWrap, relevantRegistrationDocs, vatCertificateLabel } from './_shar
 import { AdminHeader, ABadge } from '../adminUi'
 import { DocumentFindingList, DocumentFindingsSummary, type DocumentReview } from '../DocumentFindings'
 import { RequiredDocsChecklist } from './RequiredDocsChecklist'
+import { AdminProviderDocUploadButton } from './ProviderDomain'
 import type { ApiApplicantDocChecklist } from '../../api'
 import { Modal, toast, Counter, CardGridSkeleton } from '../../ui'
 import { confirm, confirmAndRun } from '../../async'
 import { translatePortalText  , translatePortalTemplate, isPortalArabic, formatPortalDate, formatPortalNumber, formatPortalPercent} from '../../i18n/runtime'
+import { readableFileName } from '../../shared/readableFileName'
 import { adminApi, aiDocumentApi, fileUrl, type AdminProvider, type ApiProviderRegistration, type AIDocument } from '../../api'
 import { onSocket } from '../../socket'
 import { AiDocumentVerificationModal } from '../../components/AiDocumentVerificationModal'
@@ -116,6 +118,7 @@ export default function ProviderApprovals() {
   const detailSeq = useRef(0)
   const openDetail = async (p: AdminProvider) => {
     const seq = ++detailSeq.current
+    aiPollRef.current = 0
     setDetail(p); setRegistration(null); setRegDocs([]); setDocReview(null); setDocChecklist(null); setRegError(null); setRegLoading(true); setExpandedDocTypes({})
     try {
       // A provider with no wizard registration still answers 200 with
@@ -133,6 +136,28 @@ export default function ProviderApprovals() {
       if (seq === detailSeq.current) setRegLoading(false)
     }
   }
+
+  // Silently refresh while any freshly uploaded document has AI analysis queued.
+  const aiPollRef = useRef(0)
+  useEffect(() => {
+    const id = detail?.id
+    if (!id || regLoading || !regDocs.some((d) => d?.aiStatus === 'queued' || d?.aiStatus === 'processing') || aiPollRef.current >= 10) return
+    const seq = detailSeq.current
+    const timer = window.setTimeout(async () => {
+      aiPollRef.current += 1
+      try {
+        const r = await adminApi.getRegistration(id)
+        if (seq !== detailSeq.current) return
+        setRegistration(r.data.registration)
+        setRegDocs(relevantRegistrationDocs(r.data.documents || [], detail.role, r.data.documentChecklist))
+        setDocReview(r.data.documentReview ?? null)
+        setDocChecklist(r.data.documentChecklist ?? null)
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 4000)
+    return () => window.clearTimeout(timer)
+  }, [detail, regLoading, regDocs])
 
   const verifyDoc = async (docId: string, status: 'approved' | 'rejected') => {
     if (status === 'rejected') {
@@ -498,7 +523,13 @@ export default function ProviderApprovals() {
 
             {/* Outside the registration block: boat providers have no wizard
                 registration, but they have a checklist all the same. */}
-            {!isDiver(detail) && <RequiredDocsChecklist checklist={docChecklist} />}
+            {!isDiver(detail) && (
+              <RequiredDocsChecklist
+                checklist={docChecklist}
+                ownerId={detail.id}
+                onUploaded={() => openDetail(detail)}
+              />
+            )}
 
             {registration && (
               <div className="space-y-3 border-t border-slate-100 pt-4">
@@ -583,9 +614,15 @@ export default function ProviderApprovals() {
               return (
                 <div className="space-y-3">
                   <DocumentFindingsSummary review={docReview} />
-                  <div className="flex items-center justify-between">
-                    <p className="label">{translatePortalText("Verification Documents (")}{formatPortalNumber(regDocs.length)})</p>
-                    <span className="text-[11px] font-bold text-slate-400">{formatPortalNumber(docTypes.length)} {translatePortalText(" types submitted")}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <p className="label !mb-0">{translatePortalText("Verification Documents (")}{formatPortalNumber(regDocs.length)})</p>
+                      <span className="text-[11px] font-bold text-slate-400">{formatPortalNumber(docTypes.length)} {translatePortalText(" types submitted")}</span>
+                    </div>
+                    <AdminProviderDocUploadButton
+                      ownerId={detail.id}
+                      onUploaded={() => openDetail(detail)}
+                    />
                   </div>
                   <div className="space-y-3">
                     {docTypes.map(type => {
@@ -611,7 +648,7 @@ export default function ProviderApprovals() {
                                   <ABadge dot={latest.status === 'approved'}>{translatePortalText(latest.status.replace(/_/g, ' '))}</ABadge>
                                 </div>
                                 <p className="text-[11px] text-slate-400 truncate">
-                                  {latest.fileName || translatePortalText('Document scan')} {latest.uploadedAt ? `· ${formatPortalDate(new Date(latest.uploadedAt))}` : ''}
+                                  {readableFileName(latest.fileName) || translatePortalText('Document scan')} {latest.uploadedAt ? `· ${formatPortalDate(new Date(latest.uploadedAt))}` : ''}
                                 </p>
                               </div>
                             </div>

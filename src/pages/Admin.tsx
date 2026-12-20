@@ -120,7 +120,7 @@ export function Profile() {
   const location = useLocation()
   const { marina, loading, error, reload, applyMarina } = useMarina()
   const [form, setForm] = useState({
-    name: '', nameAr: '', description: '', descriptionAr: '', contactNumber: '', email: '',
+    name: '', nameAr: '', description: '', descriptionAr: '', contactNumber: '', email: '', website: '',
     city: '', depthM: '', maxLoaFt: '',
   })
   const namePair = useBilingualPair({
@@ -198,6 +198,7 @@ export function Profile() {
       descriptionAr: marina.descriptionAr ?? '',
       contactNumber: marina.contactNumber ?? '',
       email: marina.email ?? '',
+      website: marina.website ?? '',
       city: canonicalField<string>(marina, 'city') ?? '',
       depthM: marina.depthM != null ? String(marina.depthM) : '',
       maxLoaFt: marina.maxLoaFt != null ? String(marina.maxLoaFt) : '',
@@ -284,6 +285,7 @@ export function Profile() {
         descriptionAr: form.descriptionAr.trim(),
         contactNumber: form.contactNumber.trim(),
         email: form.email.trim(),
+        website: form.website.trim(),
         city: form.city.trim() || undefined,
         depthM: form.depthM === '' ? undefined : Number(form.depthM),
         maxLoaFt: form.maxLoaFt === '' ? undefined : Number(form.maxLoaFt),
@@ -511,6 +513,10 @@ export function Profile() {
               <div>
                 {F('Email', <input id="email" {...fe.fieldWith('email', 'input')} type="email" value={form.email} onChange={e => { setForm(f => ({ ...f, email: e.target.value })); fe.clear('email') }} />)}
                 <FieldError errors={fe} name="email" />
+              </div>
+              <div className="col-span-2">
+                {F('Website', <input id="website" {...fe.fieldWith('website', 'input')} type="text" inputMode="url" dir="ltr" maxLength={200} placeholder="www.your-marina.com" value={form.website} onChange={e => { setForm(f => ({ ...f, website: e.target.value })); fe.clear('website') }} />)}
+                <FieldError errors={fe} name="website" />
               </div>
               <div>
                 {F('City', <input id="city" {...fe.fieldWith('city', 'input')} maxLength={120} value={form.city} onChange={e => { setForm(f => ({ ...f, city: e.target.value })); fe.clear('city') }} />)}

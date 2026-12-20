@@ -12,8 +12,9 @@ import { AdminHeader, ABadge, ViewToggle } from '../adminUi'
 import { Modal, toast, Counter, CardGridSkeleton, TableSkeleton } from '../../ui'
 import { confirm } from '../../async'
 import { translatePortalText, translatePortalTemplate, isPortalArabic, formatPortalDate, formatPortalNumber, formatPortalPercent} from '../../i18n/runtime'
-import { adminApi, aiDocumentApi, fileUrl, type AdminBoatApproval, type AIDocument } from '../../api'
+import { adminApi, fileUrl, type AdminBoatApproval, type AIDocument } from '../../api'
 import { AiDocumentVerificationModal } from '../../components/AiDocumentVerificationModal'
+import { AdminBoatDocumentsSection } from './AdminBoatDocumentsSection'
 import { fuelTypeName, useFuelTypes } from '../../shared/fuelTypes'
 
 const TABS = [
@@ -88,6 +89,7 @@ export default function AdminBoatApprovals() {
       }
       setBoats(all)
       setCounts(statusCounts)
+      setDetail((prev) => (prev ? all.find((x) => boatId(x) === boatId(prev)) ?? prev : null))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load boats')
     } finally {
@@ -330,7 +332,7 @@ export default function AdminBoatApprovals() {
                               </p>
                               {isDiverBoat(b) && (
                                 <span className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.2 text-[9px] font-extrabold text-sky-700 ring-1 ring-sky-200">
-                                  {translatePortalText("\r\n                                  🤿 Scuba Diver\r\n                                ")}</span>
+                                  {translatePortalText('🤿 Scuba Diver')}</span>
                               )}
                             </div>
                             <p className="text-[11px] text-slate-500 truncate flex items-center gap-1 mt-0.5">
@@ -357,26 +359,56 @@ export default function AdminBoatApprovals() {
                         </td>
 
                         {/* Documents & AI */}
-                        <td className="py-3.5 px-4 whitespace-nowrap">
+                        <td className="py-3.5 px-4">
                           {isDiverBoat(b) ? (
                             <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700">
                               🤿 {translatePortalText("Not required")}
                             </span>
                           ) : docCount > 0 ? (
+                            <div className="flex flex-col gap-1">
+                              <button
+                                onClick={() => openDetail(b)}
+                                className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/80 px-2.5 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 transition"
+                              >
+                                <FileText size={12} />
+                                <span>{formatPortalNumber(docCount)} {translatePortalText(docCount !== 1 ? "docs" : "doc")}</span>
+                                {hasAiReviewed ? (
+                                  <span title={translatePortalText("AI Approved")}><ShieldCheck size={12} className="text-emerald-600" /></span>
+                                ) : hasAiNeedsReview ? (
+                                  <span title={translatePortalText("AI Reviewed")}><Sparkles size={11} className="text-amber-500" /></span>
+                                ) : null}
+                              </button>
+                              <div className="flex flex-wrap gap-1">
+                                {(b.documents || []).slice(0, 3).map((d, di) => {
+                                  const dStatus = d.reviewStatus || (d.aiDocumentId ? 'needs_review' : 'pending')
+                                  const cls = d.isExpired || dStatus === 'rejected' || dStatus === 'failed'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : dStatus === 'approved'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : 'bg-amber-50 text-amber-700'
+                                  return (
+                                    <a
+                                      key={di}
+                                      href={fileUrl(d.fileUrl)}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className={`inline-flex max-w-[140px] items-center gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-bold hover:underline ${cls}`}
+                                      title={`${translatePortalText(d.label)} · ${translatePortalText(dStatus.replace(/_/g, ' '))}`}
+                                    >
+                                      <span className="truncate">{translatePortalText(d.label)}</span>
+                                      <ExternalLink size={9} className="shrink-0 opacity-70" />
+                                    </a>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          ) : (
                             <button
                               onClick={() => openDetail(b)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/80 px-2.5 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 transition"
+                              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-500 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-700 transition"
                             >
-                              <FileText size={12} />
-                              <span>{formatPortalNumber(docCount)} {translatePortalText(docCount !== 1 ? "docs" : "doc")}</span>
-                              {hasAiReviewed ? (
-                                <span title={translatePortalText("AI Approved")}><ShieldCheck size={12} className="text-emerald-600" /></span>
-                              ) : hasAiNeedsReview ? (
-                                <span title={translatePortalText("AI Reviewed")}><Sparkles size={11} className="text-amber-500" /></span>
-                              ) : null}
+                              <span>{translatePortalText("No docs")} · + {translatePortalText("Add")}</span>
                             </button>
-                          ) : (
-                            <span className="text-slate-400 italic text-[11px]">{translatePortalText("No docs")}</span>
                           )}
                         </td>
 
@@ -442,7 +474,7 @@ export default function AdminBoatApprovals() {
                                 onClick={() => void approveWithChecks(b)}
                                 className="btn-admin !py-1 !px-2.5 text-[11px] font-bold disabled:opacity-60"
                               >
-                                <Check size={12} className="me-1 inline" /> {translatePortalText(" Approve\r\n                              ")}</button>
+                                <Check size={12} className="me-1 inline" /> {translatePortalText('Approve')}</button>
                             )}
 
                             {isApproved && (
@@ -487,7 +519,7 @@ export default function AdminBoatApprovals() {
                       <p className="truncate text-[14px] font-extrabold text-deep-900">{b.name}</p>
                       {isDiverBoat(b) && (
                         <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold text-sky-700 ring-1 ring-sky-200">
-                          {translatePortalText("\r\n                          🤿 Scuba Diver\r\n                        ")}</span>
+                          {translatePortalText('🤿 Scuba Diver')}</span>
                       )}
                     </div>
                     <p className="text-[11px] text-slate-400 mb-2">{b.code} · {translatePortalText(b.category?.replace(/_/g, ' ') ?? '')}</p>
@@ -523,12 +555,12 @@ export default function AdminBoatApprovals() {
 
                     <div className="mt-3 flex gap-1.5 border-t border-slate-100 pt-3">
                       <button onClick={() => openDetail(b)} className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px]">
-                        {translatePortalText("\r\n                        View Details\r\n                      ")}</button>
+                        {translatePortalText('View Details')}</button>
                       {b.approvalStatus === 'pending' && (<>
                         <button disabled={busyId === id}
                           onClick={() => void approveWithChecks(b)}
                           className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px] disabled:opacity-60">
-                          <Check size={12} /> {translatePortalText(" Approve\r\n                        ")}</button>
+                          <Check size={12} /> {translatePortalText('Approve')}</button>
                         <button disabled={busyId === id}
                           onClick={() => { setRejecting(b); setReason('') }}
                           className="btn-ghost !justify-center !py-1.5 !px-2.5 !text-[11px] !text-rose-500">
@@ -539,13 +571,13 @@ export default function AdminBoatApprovals() {
                         <button disabled={busyId === id}
                           onClick={() => void approveWithChecks(b)}
                           className="btn-admin flex-1 !justify-center !py-1.5 !text-[11px] disabled:opacity-60">
-                          <Check size={12} /> {translatePortalText(" Approve\r\n                        ")}</button>
+                          <Check size={12} /> {translatePortalText('Approve')}</button>
                       )}
                       {b.approvalStatus === 'approved' && (
                         <button disabled={busyId === id}
                           onClick={() => { setRejecting(b); setReason('') }}
                           className="btn-ghost flex-1 !justify-center !py-1.5 !text-[11px] !text-rose-500">
-                          <X size={12} /> {translatePortalText(" Revoke\r\n                        ")}</button>
+                          <X size={12} /> {translatePortalText('Revoke')}</button>
                       )}
                     </div>
                   </div>
@@ -652,7 +684,7 @@ export default function AdminBoatApprovals() {
                 <MapPin size={13} /> {detail.city} · {detail.marina}
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-3 py-1.5 font-bold text-emerald-700">
-                <Users size={13} /> {formatPortalNumber(detail.capacity)} {translatePortalText(" Passengers\r\n              ")}</span>
+                <Users size={13} /> {formatPortalNumber(detail.capacity)} {translatePortalText('Passengers')}</span>
             </div>
 
             {/* Vessel Specifications & Dimensions */}
@@ -780,7 +812,7 @@ export default function AdminBoatApprovals() {
               
               <div>
                 <p className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">
-                  {translatePortalText("\r\n                  Safety Equipment ")}{detail.lifeJacketCount ? `(${translatePortalText('Life Jackets: ')}${formatPortalNumber(detail.lifeJacketCount)})` : ''}
+                  {translatePortalText('Safety Equipment ')}{detail.lifeJacketCount ? `(${translatePortalText('Life Jackets: ')}${formatPortalNumber(detail.lifeJacketCount)})` : ''}
                 </p>
                 {(!detail.safetyEquipment || detail.safetyEquipment.length === 0) ? (
                   <p className="text-xs text-slate-400 italic">{translatePortalText("None specified")}</p>
@@ -844,71 +876,13 @@ export default function AdminBoatApprovals() {
             )}
 
             {/* Documents */}
-            <div>
-              <p className="label">{translatePortalText("Documents (")}{formatPortalNumber(detail.documents?.length || 0)})</p>
-              {(!detail.documents || detail.documents.length === 0)
-                ? <p className="text-xs text-slate-400 italic">{translatePortalText("No documents uploaded by the provider.")}</p>
-                : (
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {detail.documents.map((doc, idx) => {
-                      const url = fileUrl(doc.fileUrl)
-                      const isPdf = doc.fileUrl?.toLowerCase().endsWith('.pdf')
-                      const extracted = Object.entries(doc.extractedData || {})
-                      const confidence = doc.confidence == null ? null : Math.round(Number(doc.confidence))
-                      const status = doc.reviewStatus || (doc.aiDocumentId ? 'needs_review' : 'not_analyzed')
-                      return (
-                        <div key={idx} className="rounded-xl border border-slate-100 bg-white p-2">
-                          <div className="flex items-center gap-1.5">
-                            <a href={url} target="_blank" rel="noreferrer"
-                              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg bg-sand px-3 py-2.5 text-slate-600 hover:text-sky-600 hover:bg-sky-50 transition">
-                              {isPdf
-                                ? <FileText size={16} className="shrink-0 text-rose-700 dark:text-rose-400" />
-                                : <ImageIcon size={16} className="shrink-0 text-sky-700 dark:text-sky-400" />}
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-[12px] font-semibold">{translatePortalText(doc.label)}</p>
-                                <p className="text-[10px] text-slate-400">{formatPortalDate(new Date(doc.uploadedAt))}</p>
-                              </div>
-                              <ExternalLink size={13} className="shrink-0 opacity-40" />
-                            </a>
-                            {doc.aiDocumentId ? (
-                              <button
-                                className="btn-ghost shrink-0 !px-2 !py-2 text-[10px]"
-                                onClick={async () => {
-                                  try { setAiDocument((await aiDocumentApi.detail(doc.aiDocumentId!)).data.document) }
-                                  catch { toast(translatePortalText('Could not load AI review'), 'warn') }
-                                }}
-                              >
-                                <ShieldCheck size={13} /> {translatePortalText("AI response")}
-                              </button>
-                            ) : (
-                              <span className="shrink-0 rounded-lg bg-slate-100 px-2 py-2 text-[10px] font-semibold text-slate-400">
-                                {translatePortalText("No AI record")}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2 text-[10px]">
-                            <span className={`rounded-full px-2 py-0.5 font-bold ${status === 'approved' ? 'bg-emerald-100 text-emerald-700' : status === 'rejected' || status === 'failed' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>
-                              {translatePortalText("\r\n                              AI: ")}{translatePortalText(status.replace(/_/g, ' '))}
-                            </span>
-                            {confidence != null && <span className="text-slate-500">{translatePortalText("Confidence: ")}<b className="text-slate-700">{formatPortalPercent(confidence)}</b></span>}
-                            {extracted.length > 0 && <span className="text-slate-500">{formatPortalNumber(extracted.length)} {translatePortalText(extracted.length === 1 ? 'extracted field' : 'extracted fields')}</span>}
-                          </div>
-                          {extracted.length > 0 && (
-                            <div className="mt-2 grid gap-1 sm:grid-cols-2">
-                              {extracted.slice(0, 4).map(([key, field]) => (
-                                <div key={key} className="min-w-0 rounded-lg bg-slate-50 px-2 py-1.5">
-                                  <p className="truncate text-[9px] font-bold uppercase text-slate-400">{translatePortalText(key.replace(/([A-Z])/g, ' $1'))}</p>
-                                  <p className="truncate text-[11px] font-semibold text-slate-700">{typeof field?.value === 'number' ? formatPortalNumber(field.value) : String(field?.value ?? '—')}</p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-            </div>
+            <AdminBoatDocumentsSection
+              boatId={boatId(detail)}
+              documents={detail.documents}
+              isDiver={isDiverBoat(detail)}
+              onUploaded={load}
+              onOpenAiDoc={(doc) => setAiDocument(doc)}
+            />
 
             {/* Rejection reason */}
             {detail.approvalStatus === 'rejected' && detail.approvalReason && (
@@ -923,7 +897,7 @@ export default function AdminBoatApprovals() {
               {detail.approvalStatus === 'pending' && (<>
                 <button className="btn-ghost !text-rose-500"
                   onClick={() => { setDetail(null); setRejecting(detail); setReason('') }}>
-                  {translatePortalText("\r\n                  Reject\r\n                ")}</button>
+                  {translatePortalText('Reject')}</button>
                 <button className="btn-admin disabled:opacity-60" disabled={!!busyId}
                   onClick={() => void approveWithChecks(detail)}>
                   <ShieldCheck size={14} /> {translatePortalText("Approve Boat")}

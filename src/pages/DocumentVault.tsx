@@ -31,6 +31,7 @@ import {
 } from '../api';
 import { AiDocumentVerificationModal } from '../components/AiDocumentVerificationModal';
 import { formatPortalDate, formatPortalNumber, translatePortalText } from '../i18n/runtime'
+import { readableFileName } from '../shared/readableFileName'
 import { toast } from '../ui'
 import { SearchSuggest, suggestFields } from '../shared/SearchSuggest'
 
@@ -293,9 +294,9 @@ export const DocumentVault: React.FC = () => {
             placeholder="Search documents or fields..."
             // File names, document types and the values read off them.
             suggestions={(term: string) => suggestFields(allDocs, [
-              { kind: 'Document', icon: '📄', get: d => d.fileName, sub: d => (d.docType ? formatDocType(d.docType) : undefined) },
+              { kind: 'Document', icon: '📄', get: d => readableFileName(d.fileName), sub: d => (d.docType ? formatDocType(d.docType) : undefined) },
               { kind: 'Type', icon: '🏷️', get: d => (d.docType ? formatDocType(d.docType) : undefined) },
-              ...[0, 1, 2, 3, 4, 5].map(i => ({ kind: 'Field', icon: '🔎', get: (d: AIDocument) => d.fields?.[i]?.value, sub: (d: AIDocument) => d.fileName })),
+              ...[0, 1, 2, 3, 4, 5].map(i => ({ kind: 'Field', icon: '🔎', get: (d: AIDocument) => d.fields?.[i]?.value, sub: (d: AIDocument) => readableFileName(d.fileName) })),
             ], term)}
             inputClassName="w-full ps-9 pe-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-deep-900 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
           >
@@ -396,7 +397,7 @@ export const DocumentVault: React.FC = () => {
                           {translatePortalText(formatDocType(doc.docType))}
                         </h3>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[170px]">
-                          {doc.fileName || translatePortalText('No filename')}
+                          {readableFileName(doc.fileName) || translatePortalText('No filename')}
                         </div>
                       </div>
                     </div>

@@ -863,6 +863,8 @@ export interface ApiMarina {
   longitude: number;
   contactNumber?: string;
   email?: string;
+  /** The marina's own website — shown to providers as "More" and on its profile page. */
+  website?: string;
   description?: string;
   descriptionAr?: string;
   amenities: string[];
@@ -2926,6 +2928,16 @@ export interface AdminBoatApproval {
     confidence?: number;
     extractedData?: Record<string, { value: unknown; confidence: number; verbatim?: string }>;
     rawOcrText?: string;
+    modelUsed?: string;
+    isExpired?: boolean;
+    typeMismatch?: boolean;
+    expectedType?: string;
+    detectedType?: string;
+    mismatchReason?: string;
+    expiryDate?: string;
+    daysExpired?: number;
+    canAutofill?: boolean;
+    flagReason?: string;
   }[];
   capacity: number;
   crewCapacity?: number;
@@ -3046,6 +3058,12 @@ export const adminApi = {
   suspend: (id: string) => patch<Ok<{ user: AdminProvider }>>(`/admin/providers/${id}/suspend`),
   sendSubscriptionReminder: (id: string, message?: string) =>
     post<Ok<{ recipient: string; title: string; body: string; status: string }>>(`/admin/providers/${id}/subscription-reminder`, { message }),
+  /** Required documents still missing or rejected — what a documents reminder would ask for. */
+  providerReminderPreview: (id: string) =>
+    get<Ok<{ outstanding: { docType: string; label: string; status: 'missing' | 'rejected' }[] }>>(`/admin/providers/${id}/reminder-preview`),
+  /** A reminder about anything but the subscription: the outstanding documents, or the admin's own words. */
+  sendProviderReminder: (id: string, body: { topic: 'documents' | 'general'; title?: string; message?: string }) =>
+    post<Ok<{ recipient: string; topic: string; title: string; body: string; docTypes: string[] }>>(`/admin/providers/${id}/reminder`, body),
   verifyDocument: (docId: string, status: 'approved' | 'rejected', rejectionReason?: string) => 
     patch<Ok<void>>(`/documents/${docId}/verify`, { status, rejectionReason }),
   platformEarnings: () =>
@@ -3068,6 +3086,23 @@ export const adminApi = {
     patch<Ok<{ boat: AdminBoatApproval }>>(`/admin/boats/${id}/approve`),
   rejectBoat: (id: string, reason: string) =>
     patch<Ok<{ boat: AdminBoatApproval }>>(`/admin/boats/${id}/reject`, { reason }),
+  uploadBoatDocument: (boatId: string, file: File, opts?: { docType?: string; label?: string }) => {
+    const fd = new FormData();
+    fd.append('documents', file);
+    if (opts?.docType) fd.append('docType', opts.docType);
+    if (opts?.label) fd.append('label', opts.label);
+    return post<Ok<{ documents: AdminBoatApproval['documents'] }>>(`/boats/${boatId}/documents`, fd);
+  },
+  uploadProviderDocument: (ownerId: string, docType: string, file: File, opts?: { autoApprove?: boolean; expiresAt?: string; label?: string }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('ownerId', ownerId);
+    fd.append('docType', docType);
+    if (opts?.label) fd.append('label', opts.label);
+    if (opts?.autoApprove === false) fd.append('autoApprove', 'false');
+    if (opts?.expiresAt) fd.append('expiresAt', opts.expiresAt);
+    return post<Ok<{ document: Record<string, unknown> }>>('/documents/admin/upload', fd);
+  },
 
   // ── Marina Approval Workflow ───────────────────────────────────────────────
   listMarinaApprovals: (params?: { approvalStatus?: string; page?: number; limit?: number }) =>
@@ -3965,6 +4000,11 @@ export interface ApiApplicantDocSlot {
   docType: string;
   label: string;
   status: 'missing' | 'pending' | 'approved' | 'rejected';
+  fileUrl?: string;
+  fileName?: string;
+  documentId?: string;
+  aiDocumentId?: string;
+  uploadedAt?: string;
 }
 
 export interface ApiApplicantDocChecklist {
