@@ -114,7 +114,18 @@ function BoatDocRow({
   const hasValidDate = Boolean(uploadedDate && !Number.isNaN(uploadedDate.getTime()))
   const confidence = doc?.confidence == null ? null : Math.round(Number(doc.confidence))
   const note = cleanLegacyNote(doc?.flagReason || doc?.mismatchReason)
-  const hasWarning = Boolean(doc?.isExpired || doc?.typeMismatch || doc?.reviewStatus === 'rejected' || note)
+  const flags: { code?: string; severity?: string; messageEn?: string; detail?: string }[] =
+    Array.isArray((doc as any)?.validationFlags) ? (doc as any).validationFlags : []
+  const hasWarning = Boolean(
+    doc?.isExpired ||
+    doc?.typeMismatch ||
+    doc?.reviewStatus === 'rejected' ||
+    note ||
+    flags.some((f) => f.severity === 'critical' || f.severity === 'warning')
+  )
+  const criticalCount =
+    flags.filter((f) => f.severity === 'critical').length ||
+    ((doc?.isExpired || doc?.typeMismatch) ? 1 : 0)
 
   // Filter out legacy single-character OCR noise (e.g. vesselName: "s").
   const extracted = Object.entries(doc?.extractedData || {}).filter(([key, field]) => {
@@ -147,7 +158,6 @@ function BoatDocRow({
           {doc && (doc.fileName || hasValidDate) && (
             <p className="truncate text-[10.5px] text-slate-400">
               {doc.fileName ? doc.fileName : ''}{doc.fileName && hasValidDate ? ' · ' : ''}{hasValidDate ? formatPortalDate(uploadedDate!) : ''}
-              {confidence != null ? ` · ${translatePortalText(hasWarning ? 'Readability' : 'AI')}: ${formatPortalPercent(confidence)}` : ''}
             </p>
           )}
         </div>
@@ -157,17 +167,25 @@ function BoatDocRow({
             {s.icon}
             {translatePortalText(s.label)}
           </span>
+          {doc && confidence != null && (
+            <span
+              className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-bold ${hasWarning ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/70' : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70'}`}
+              title={translatePortalText(hasWarning ? 'OCR readability score — review findings below' : 'AI reading confidence')}
+            >
+              {formatPortalPercent(confidence)} {translatePortalText(hasWarning ? 'read' : 'AI')}
+            </span>
+          )}
           {doc?.aiDocumentId && onOpenAiDoc && (
             <button
               type="button"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-600 transition hover:border-sky-200 hover:bg-sky-50 hover:text-sky-700"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 transition hover:border-teal-200 hover:bg-teal-50 hover:text-teal-700"
               onClick={async () => {
                 try { onOpenAiDoc((await aiDocumentApi.detail(doc.aiDocumentId!)).data.document) }
                 catch { toast(translatePortalText('Could not load AI review'), 'warn') }
               }}
             >
               <ShieldCheck size={11} />
-              <span>{translatePortalText('AI response')}</span>
+              <span>{translatePortalText('Inspect AI')}</span>
             </button>
           )}
           {onUpload && (
@@ -198,10 +216,47 @@ function BoatDocRow({
         </div>
       </div>
 
-      {doc && note && (
-        <div className={`mt-2 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug ${doc.isExpired || doc.typeMismatch ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200/70' : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200/70'}`}>
-          <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-          <span className="min-w-0 flex-1">{translatePortalText(note)}</span>
+      {doc && (note || flags.length > 0) && (
+        <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {criticalCount > 0 ? (
+              <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-rose-700">
+                {formatPortalNumber(criticalCount)} {translatePortalText('critical')}
+              </span>
+            ) : (
+              <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-amber-800">
+                {translatePortalText('AI note')}
+              </span>
+            )}
+            <span className="min-w-0 flex-1 font-semibold text-slate-700">
+              {translatePortalText(note || flags[0]?.messageEn || 'Please review this document.')}
+            </span>
+          </div>
+          {flags.length > 0 && (
+            <div className="mt-2 divide-y divide-slate-200/70 border-t border-slate-200/70 pt-1.5">
+              {flags.map((flag, fi) => {
+                const isCrit = flag.severity === 'critical'
+                return (
+                  <div key={`${flag.code || fi}`} className="flex items-start justify-between gap-3 py-1.5">
+                    <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                      <AlertTriangle size={12} className={`mt-0.5 shrink-0 ${isCrit ? 'text-rose-500' : 'text-amber-500'}`} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold text-slate-800">{translatePortalText(flag.messageEn || '')}</p>
+                        {flag.detail && (
+                          <p className="text-[10px] text-slate-500">{translatePortalText(flag.detail)}</p>
+                        )}
+                      </div>
+                    </div>
+                    {flag.code && (
+                      <span className="shrink-0 rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-slate-600">
+                        {flag.code}
+                      </span>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
 

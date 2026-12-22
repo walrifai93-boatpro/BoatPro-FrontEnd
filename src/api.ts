@@ -4452,6 +4452,10 @@ export const adminPortalApi = {
   /** `role`: one role or several; `channels`: push is always sent, add 'email' to email it too. */
   announce: (body: { title: string; body: string; titleAr?: string; bodyAr?: string; role?: string | string[]; channels?: Array<'push' | 'email'> }) =>
     post<Ok<{ recipients: number }>>('/admin-portal/announcements', body),
+  /** To phones with the app and nobody signed in. Push only; `recipients` is how many the push service took. */
+  announceToGuests: (body: { title: string; body: string; titleAr: string; bodyAr: string; guestApp?: 'customer' | 'provider' }) =>
+    post<Ok<{ recipients: number; targeted: number }>>('/admin-portal/announcements', { ...body, audience: 'guests' }),
+  guestDeviceCounts: () => get<Ok<{ total: number; customer: number; provider: number }>>('/admin-portal/announcements/guest-devices'),
   reports: () => get<Ok<any>>('/admin-portal/reports'),
   commissionRevenue: (params?: { role?: string }) => get<Ok<{ totals: ApiRevenueTotals; providers: ApiCommissionRevenueRow[] }>>('/admin-portal/revenue/commission', params),
   packageRevenue: (params?: { role?: string }) => get<Ok<ApiPackageRevenue>>('/admin-portal/revenue/packages', params),

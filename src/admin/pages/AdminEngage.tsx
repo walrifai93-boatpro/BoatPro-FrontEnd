@@ -524,9 +524,11 @@ const NOTIF_ICON2: Record<string, string> = {
   one role or a list of roles, so "All providers" is the four provider roles.
   "Vendors" are directory records, not user accounts, so they cannot be sent to;
   the option stays listed, disabled, so the gap is visible.
+  `guests` is phones, not accounts: the app is installed, notifications are
+  allowed and nobody is signed in. They can be sent a push and nothing else.
 */
 const PROVIDER_ROLES_ALL = ['boat_provider', 'marina_provider', 'fuel_provider', 'maintenance_provider']
-const BROADCAST_AUDIENCES: { key: string; label: string; role?: string | string[]; unavailable?: boolean }[] = [
+const BROADCAST_AUDIENCES: { key: string; label: string; role?: string | string[]; guests?: 'both' | 'customer' | 'provider'; unavailable?: boolean }[] = [
   { key: 'all', label: 'All active accounts (every role, staff included)' },
   { key: 'customer', label: 'Customers only', role: 'customer' },
   { key: 'providers', label: 'All providers', role: PROVIDER_ROLES_ALL },
@@ -534,6 +536,9 @@ const BROADCAST_AUDIENCES: { key: string; label: string; role?: string | string[
   { key: 'marina_provider', label: 'Marina providers', role: 'marina_provider' },
   { key: 'fuel_provider', label: 'Fuel providers', role: 'fuel_provider' },
   { key: 'maintenance_provider', label: 'Maintenance providers', role: 'maintenance_provider' },
+  { key: 'guests', label: 'App installed, no account signed in (both apps)', guests: 'both' },
+  { key: 'guests_customer', label: 'App installed, no account signed in (customer app)', guests: 'customer' },
+  { key: 'guests_provider', label: 'App installed, no account signed in (provider app)', guests: 'provider' },
   { key: 'vendors', label: 'Vendors — not available yet', unavailable: true },
 ]
 const NOTIF_PAGE = 20
@@ -605,6 +610,13 @@ function NotifCenterPage() {
     if (!broadcast) return
     let alive = true
     setAudienceCount(null)
+    const guests = audienceOpt.guests
+    if (guests) {
+      adminPortalApi.guestDeviceCounts()
+        .then(res => { if (alive) setAudienceCount(res.data[guests === 'both' ? 'total' : guests]) })
+        .catch(() => { if (alive) setAudienceCount(null) })
+      return () => { alive = false }
+    }
     // Several roles are counted one by one and summed (`users` filters by one role).
     const roles = Array.isArray(audienceOpt.role) ? audienceOpt.role : [audienceOpt.role]
     Promise.all(roles.map(role => adminPortalApi.users({ active: true, limit: 1, ...(role ? { role } : {}) })))
@@ -623,6 +635,32 @@ function NotifCenterPage() {
     const count = audienceCount != null ? formatPortalNumber(audienceCount) : translatePortalText('every')
     setSending(true)
     try {
+      if (audienceOpt.guests) {
+        const guestApp = audienceOpt.guests === 'both' ? undefined : audienceOpt.guests
+        const result = await confirmAndRun({
+          title: translatePortalTemplate('Send this broadcast to {{count}} phones?', { count }),
+          body: translatePortalTemplate('{{audience}}. It goes out immediately as a push notification and cannot be recalled.', { audience: who }),
+          confirmLabel: 'Send broadcast',
+          busyLabel: 'Sending…',
+          run: async () => {
+            const res = await adminPortalApi.announceToGuests({
+              title: title.trim(), body: body.trim(), titleAr: titleAr.trim(), bodyAr: bodyAr.trim(), guestApp,
+            })
+            // Accepted for nobody is a failure, however politely the server answered.
+            if (res.data.recipients === 0) throw new Error(translatePortalText('The push service did not accept it for any phone.'))
+            return res.data
+          },
+          success: (r) => r.recipients < r.targeted
+            ? translatePortalTemplate('Sent to {{sent}} of {{total}} phones. The others have removed the app or could not be reached.', { sent: formatPortalNumber(r.recipients), total: formatPortalNumber(r.targeted) })
+            : translatePortalTemplate('Broadcast sent to phones: {{count}}', { count: formatPortalNumber(r.recipients) }),
+          error: (e) => `${translatePortalText('The broadcast was not sent.')} ${errorMessage(e)}`,
+        })
+        if (result) {
+          setBroadcast(false)
+          resetBroadcast()
+        }
+        return
+      }
       // A broadcast cannot be recalled, and "All" includes staff accounts —
       // so it is confirmed with the audience and the count, and the toast
       // reports how many accounts the server actually sent to.
@@ -717,12 +755,16 @@ function NotifCenterPage() {
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div><label className="label">{translatePortalText("Audience")}</label>
-              <select className="input" value={audience} onChange={e => setAudience(e.target.value)}>
+              <select className="input" value={audience} onChange={e => { setAudience(e.target.value); if (BROADCAST_AUDIENCES.find(a => a.key === e.target.value)?.guests) setSendEmail(false) }}>
                 {BROADCAST_AUDIENCES.map(a => <option key={a.key} value={a.key} disabled={a.unavailable}>{translatePortalText(a.label)}</option>)}
               </select>
               <p className="mt-1 text-[11px] text-slate-500">
                 {audienceCount == null
                   ? translatePortalText('Counting recipients…')
+                  : audienceOpt.guests
+                  ? audienceCount === 0
+                    ? translatePortalText('No phones yet. A phone is added when someone opens the updated app without signing in and turns notifications on.')
+                    : translatePortalTemplate('Reaches {{count}} phones with notifications on and nobody signed in', { count: formatPortalNumber(audienceCount) })
                   : `${translatePortalText('Reaches')} ${formatPortalNumber(audienceCount)} ${translatePortalText(audienceCount === 1 ? 'active account' : 'active accounts')}`}
               </p>
             </div>
@@ -732,10 +774,12 @@ function NotifCenterPage() {
                 what will actually happen. */}
             <div><label className="label">{translatePortalText("Channels")}</label>
               <div className="flex flex-wrap gap-2">
-                {([['📲 Push', true], ['🔔 In-app', true]] as const).map(([c]) => (
-                  <label key={c} title={translatePortalText('Always sent with a broadcast')} className="flex items-center gap-1.5 rounded-lg bg-sand px-2.5 py-2 text-xs font-bold text-deep-800"><input type="checkbox" checked disabled readOnly className="h-3.5 w-3.5 accent-emerald-500" />{translatePortalText(c)}</label>
+                {/* An inbox and an address both come with an account, so a
+                    guest gets the push alone. */}
+                {([['📲 Push', true], ['🔔 In-app', !audienceOpt.guests]] as const).map(([c, sent]) => (
+                  <label key={c} title={translatePortalText(sent ? 'Always sent with a broadcast' : 'Needs an account')} className={`flex items-center gap-1.5 rounded-lg bg-sand px-2.5 py-2 text-xs font-bold ${sent ? 'text-deep-800' : 'text-slate-400'}`}><input type="checkbox" checked={sent} disabled readOnly className="h-3.5 w-3.5 accent-emerald-500" />{translatePortalText(c)}</label>
                 ))}
-                <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-sand px-2.5 py-2 text-xs font-bold text-deep-800"><input type="checkbox" checked={sendEmail} onChange={e => setSendEmail(e.target.checked)} className="h-3.5 w-3.5 accent-emerald-500" />{translatePortalText('📧 Email')}</label>
+                <label title={audienceOpt.guests ? translatePortalText('Needs an account') : undefined} className={`flex items-center gap-1.5 rounded-lg bg-sand px-2.5 py-2 text-xs font-bold ${audienceOpt.guests ? 'text-slate-400' : 'cursor-pointer text-deep-800'}`}><input type="checkbox" checked={sendEmail} disabled={!!audienceOpt.guests} onChange={e => setSendEmail(e.target.checked)} className="h-3.5 w-3.5 accent-emerald-500" />{translatePortalText('📧 Email')}</label>
                 <label title={translatePortalText('No SMS provider is connected')} className="flex items-center gap-1.5 rounded-lg bg-sand px-2.5 py-2 text-xs font-bold text-slate-400"><input type="checkbox" checked={false} disabled readOnly className="h-3.5 w-3.5" />{translatePortalText('📱 SMS')}</label>
               </div>
               <p className="mt-1 text-[11px] text-slate-500">{translatePortalText('SMS is not available: no SMS provider is connected.')}</p></div>
@@ -753,7 +797,7 @@ function NotifCenterPage() {
           </div>
           <div className="flex justify-end gap-2">
             <button onClick={() => setBroadcast(false)} disabled={sending} className="btn-ghost">{translatePortalText("Cancel")}</button>
-            <button onClick={() => void handleBroadcast()} disabled={sending || audienceOpt.unavailable || !title.trim() || !body.trim() || !titleAr.trim() || !bodyAr.trim()} className="btn-admin disabled:opacity-50">{sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} {translatePortalText("Send broadcast")}</button>
+            <button onClick={() => void handleBroadcast()} disabled={sending || audienceOpt.unavailable || (!!audienceOpt.guests && audienceCount === 0) || !title.trim() || !body.trim() || !titleAr.trim() || !bodyAr.trim()} className="btn-admin disabled:opacity-50">{sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} {translatePortalText("Send broadcast")}</button>
           </div>
         </div>
       </Modal>
